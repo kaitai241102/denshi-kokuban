@@ -1,6 +1,10 @@
 // アプリの入口: 画面の切り替え（#/... のハッシュで管理）と起動時の準備
-import { h, toast } from './ui.js';
+import { h, toast, confirmDialog } from './ui.js';
 import * as store from './store.js';
+import * as config from './config.js';
+import * as auth from './auth.js';
+import { subscribe, setState } from './syncstate.js';
+import { viewSettings, applyConfig, setConfigChangedHandler } from './views-settings.js';
 import { viewProjects, viewProject, viewMaster, viewTypes, viewTypeNew } from './views-setup.js';
 import { viewShoot, viewCamera, viewNewFromFile } from './views-shoot.js';
 import { viewPhoto, viewEdit } from './views-photo.js';
@@ -16,6 +20,7 @@ const routes = [
   { re: /^#\/master$/, view: viewMaster, tab: 'master', title: 'マスタ' },
   { re: /^#\/types$/, view: viewTypes, tab: 'types', title: '黒板タイプ' },
   { re: /^#\/types\/new$/, view: viewTypeNew, tab: 'types', title: '黒板タイプの追加' },
+  { re: /^#\/settings$/, view: viewSettings, tab: '', title: '設定（SharePoint 連携）' },
 ];
 
 let cleanup = null;
@@ -26,6 +31,12 @@ async function render() {
   if (cleanup) {
     try { cleanup(); } catch (e) { console.error(e); }
     cleanup = null;
+  }
+  if (config.isSetupHash(location.hash)) {
+    // リンクの中身（接続設定）は履歴に残さない
+    const text = location.hash;
+    history.replaceState(null, '', location.pathname + location.search + '#/settings');
+    setTimeout(() => handleSetupLink(text).catch((e) => toast(e.message, 6000)));
   }
   let hash = location.hash;
   let route = routes.find((r) => r.re.test(hash));
@@ -57,6 +68,48 @@ async function render() {
   }
 }
 
+/** 接続設定のリンク（#setup=…）を開いたとき: 設定を保存して設定画面へ */
+async function handleSetupLink(text) {
+  let next;
+  try {
+    next = config.parseSetupText(text);
+  } catch (e) {
+    toast(e.message, 6000);
+    return;
+  }
+  const cur = config.getConfig();
+  if (config.sameConfig(cur, next)) {
+    toast('この接続設定はすでに保存されています');
+    return;
+  }
+  if (cur && !await confirmDialog('この端末にはすでに別の接続設定があります。リンクの設定に置き換えますか？', { okLabel: '置き換える' })) return;
+  await applyConfig(next);
+  toast('接続設定を保存しました。サインインしてください。', 4000);
+  render();
+}
+
+/** アプリバーの右端: 連携の状態（未送信の件数・サインインが必要か）と設定画面への入口 */
+function mountSyncChip() {
+  const chip = document.getElementById('sync-chip');
+  subscribe((s) => {
+    chip.classList.toggle('hidden', !s.configured);
+    chip.classList.toggle('warn', s.configured && (s.needLogin || !!s.lastError));
+    let text = '同期済み';
+    if (s.needLogin) text = 'サインインしてください';
+    else if (s.busy) text = '送信中…';
+    else if (s.pending) text = `未送信 ${s.pending}`;
+    else if (!s.online) text = 'オフライン';
+    else if (s.lastError) text = '送信エラー';
+    chip.textContent = '☁ ' + text;
+  });
+}
+
+async function startSharePoint() {
+  setState({ configured: config.isConfigured() });
+  if (!config.isConfigured()) return;
+  await auth.initAuth();
+}
+
 async function start() {
   try {
     await store.ensureBuiltinFields();
@@ -68,6 +121,18 @@ async function start() {
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persisted().then((p) => (p ? true : navigator.storage.persist())).catch(() => {});
   }
+  mountSyncChip();
+  setConfigChangedHandler(startSharePoint);
+  window.addEventListener('online', () => setState({ online: true }));
+  window.addEventListener('offline', () => setState({ online: false }));
+
+  // サインインから戻ってきたとき（#code=…）は、画面を出す前に MSAL に処理させる
+  const sp = startSharePoint().catch((e) => {
+    console.error(e);
+    setState({ lastError: 'SharePoint 連携を開始できませんでした: ' + e.message });
+  });
+  if (auth.isAuthResponseHash(location.hash)) await sp;
+
   window.addEventListener('hashchange', render);
   render();
 

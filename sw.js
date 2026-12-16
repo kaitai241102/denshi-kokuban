@@ -1,7 +1,7 @@
 // オフラインでも開けるようにするための service worker。
 // アプリのファイルを最初に全部キャッシュし、以後はキャッシュから返す（キャッシュ優先）。
 // アプリを更新したときは CACHE の版を上げること（上げないと端末は古いファイルを使い続ける）。
-const CACHE = 'denshi-kokuban-v1';
+const CACHE = 'denshi-kokuban-v2';
 
 // sw.js の場所を基準にした相対パス（GitHub Pages のサブパスでも動く）
 const ASSETS = [
@@ -10,19 +10,25 @@ const ASSETS = [
   './manifest.webmanifest',
   './css/style.css',
   './js/app.js',
+  './js/auth.js',
   './js/board.js',
   './js/boardform.js',
   './js/compose.js',
+  './js/config.js',
   './js/db.js',
   './js/editor.js',
+  './js/errors.js',
   './js/export.js',
   './js/placer.js',
   './js/store.js',
+  './js/syncstate.js',
   './js/ui.js',
   './js/views-photo.js',
+  './js/views-settings.js',
   './js/views-setup.js',
   './js/views-shoot.js',
   './js/zip.js',
+  './js/vendor/msal-browser.min.js',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',

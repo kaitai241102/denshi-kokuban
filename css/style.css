@@ -42,10 +42,18 @@ body {
   background: var(--green);
   color: #fff;
 }
-.appbar h1 { margin: 0; font-size: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.appbar h1 { min-width: 0; margin: 0; font-size: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .appbar-logo { font-size: 20px; }
 .appbar-name { font-weight: 700; white-space: nowrap; }
 .appbar-sep { opacity: .6; }
+/* SharePoint 連携の状態と設定画面への入口（右端） */
+.appbar-sync {
+  margin-left: auto; padding: 4px 10px; border-radius: 999px; background: rgba(255,255,255,.16);
+  color: #fff; font-size: 14px; white-space: nowrap; text-decoration: none;
+}
+.appbar-sync.warn { background: #e0a800; color: #1b1f1c; font-weight: 600; }
+.appbar-gear { margin-left: auto; color: #fff; font-size: 22px; text-decoration: none; min-width: 40px; text-align: center; }
+.appbar-sync:not(.hidden) + .appbar-gear { margin-left: 0; }
 
 main {
   padding: 16px calc(var(--safe-right) + 16px) calc(var(--tabbar-h) + var(--safe-bottom) + 24px) calc(var(--safe-left) + 16px);
