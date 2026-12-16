@@ -1,12 +1,12 @@
 // 現場での撮影: 準備（工事・黒板タイプ・記入値・文字サイズ・プレビュー）→ カメラ画面 → 撮影・保存
 import { h, toast, uid } from './ui.js';
 import * as store from './store.js';
-import * as db from './db.js';
 import { findType, paintBoardCanvas } from './board.js';
 import { BoardPlacer } from './placer.js';
 import { boardForm } from './boardform.js';
 import { boardData, canvasToBlob, makeThumb } from './compose.js';
 import { photoEditor } from './editor.js';
+import { savePhotoAndQueue } from './uploader.js';
 
 const KEY = 'dk-shoot';
 
@@ -200,7 +200,7 @@ export async function viewCamera(main) {
       const thumb = await makeThumb(c, vw, vh, board, types, project, createdAt);
       c.width = c.height = 1;
       const photo = { id: uid(), projectId: project.id, createdAt, updatedAt: createdAt, width: vw, height: vh, source: 'camera', board, thumb };
-      await db.savePhoto(photo, original);
+      await savePhotoAndQueue(photo, original);
       if (lastUrl) URL.revokeObjectURL(lastUrl);
       lastUrl = URL.createObjectURL(thumb);
       lastLink.replaceChildren(h('img', { src: lastUrl, alt: '' }));
@@ -248,7 +248,7 @@ export async function viewNewFromFile(main) {
       const thumb = await makeThumb(image.img, image.w, image.h, board, types, project, createdAt);
       const photo = { id: uid(), projectId, createdAt, updatedAt: createdAt, width: image.w, height: image.h, source: 'file', board, thumb };
       // 元写真はカメラアプリが作ったファイルをそのまま保存する（再圧縮しないので画質が落ちない）
-      await db.savePhoto(photo, blob);
+      await savePhotoAndQueue(photo, blob);
       saveCfg({ ...cfg, typeId: board.typeId, values: board.values, fontScale: board.fontScale });
       pendingFile = null;
       toast(`保存しました（${project.name}）`);

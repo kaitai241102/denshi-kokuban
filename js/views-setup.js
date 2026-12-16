@@ -84,6 +84,7 @@ export async function viewProject(main, id) {
   }
   document.getElementById('page-title').textContent = project.name;
   const photos = await db.photosOf(id);
+  const queued = new Set(isConfigured() ? (await db.listOutbox()).map((q) => q.photoId) : []);
   const urls = [];
 
   const head = h('div', { class: 'card' },
@@ -143,7 +144,7 @@ export async function viewProject(main, id) {
     urls.push(url);
     grid.append(h('a', { class: 'photo-cell', href: '#/photo/' + p.id, 'data-photo': p.id },
       h('img', { src: url, alt: '写真 ' + fmtDateTime(p.createdAt), loading: 'lazy' }),
-      h('span', { class: 'photo-date' }, fmtDateTime(p.createdAt), p.updatedAt > p.createdAt + 1000 ? ' (編集済)' : '')));
+      h('span', { class: 'photo-date' }, fmtDateTime(p.createdAt), p.updatedAt > p.createdAt + 1000 ? ' (編集済)' : '', queued.has(p.id) ? ' ☁未送信' : '')));
   }
   main.append(head, h('div', { class: 'card' }, grid));
   return () => urls.forEach((u) => URL.revokeObjectURL(u));

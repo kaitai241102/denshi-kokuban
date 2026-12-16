@@ -1,7 +1,11 @@
 // IndexedDB の薄いラッパー。写真・工事・マスタ・黒板タイプはすべて端末内のこの DB に保存する。
 // 工事・マスタ・黒板タイプは画面から直接ここを呼ばず、store.js（共有データ層）を通す。
+// 版 2 で SharePoint 連携用のストアを追加した:
+//   outbox  … 送信待ちの写真（photoId ごとに 1 件。queuedAt は最後に保存した時刻）
+//   uploads … 送信済みの SharePoint 上のファイルの item id（photoId ごと）。写真レコードと分けておき、
+//             編集の保存（写真レコードの上書き）で消えないようにする
 const DB_NAME = 'denshi-kokuban';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let dbPromise = null;
 
@@ -11,14 +15,18 @@ export function openDB() {
       const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
-        db.createObjectStore('projects', { keyPath: 'id' });
-        db.createObjectStore('fields', { keyPath: 'id' });
-        db.createObjectStore('values', { keyPath: 'id' }).createIndex('fieldId', 'fieldId');
-        db.createObjectStore('types', { keyPath: 'id' });
-        const photos = db.createObjectStore('photos', { keyPath: 'id' });
-        photos.createIndex('projectId', 'projectId');
-        // 元写真（黒板なし）は一覧表示で読み込まないよう別ストアに分ける
-        db.createObjectStore('originals', { keyPath: 'id' });
+        if (!db.objectStoreNames.contains('projects')) {
+          db.createObjectStore('projects', { keyPath: 'id' });
+          db.createObjectStore('fields', { keyPath: 'id' });
+          db.createObjectStore('values', { keyPath: 'id' }).createIndex('fieldId', 'fieldId');
+          db.createObjectStore('types', { keyPath: 'id' });
+          const photos = db.createObjectStore('photos', { keyPath: 'id' });
+          photos.createIndex('projectId', 'projectId');
+          // 元写真（黒板なし）は一覧表示で読み込まないよう別ストアに分ける
+          db.createObjectStore('originals', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('outbox')) db.createObjectStore('outbox', { keyPath: 'photoId' });
+        if (!db.objectStoreNames.contains('uploads')) db.createObjectStore('uploads', { keyPath: 'photoId' });
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -85,13 +93,19 @@ export async function countPhotos() {
   return counts;
 }
 
-/** 写真の記録（設定・サムネイル）と元写真を 1 つのトランザクションで保存する。original を省くと元写真は触らない */
-export async function savePhoto(photo, original) {
+/**
+ * 写真の記録（設定・サムネイル）と元写真を 1 つのトランザクションで保存する。original を省くと元写真は触らない。
+ * queue が true なら、同じトランザクションで送信待ちにも入れる（保存できたのに送信待ちに入らない、をなくす）
+ */
+export async function savePhoto(photo, original, { queue = false } = {}) {
   const db = await openDB();
-  const stores = original ? ['photos', 'originals'] : ['photos'];
+  const stores = ['photos'];
+  if (original) stores.push('originals');
+  if (queue) stores.push('outbox');
   const tx = db.transaction(stores, 'readwrite');
   tx.objectStore('photos').put(photo);
   if (original) tx.objectStore('originals').put({ id: photo.id, blob: original });
+  if (queue) tx.objectStore('outbox').put({ photoId: photo.id, queuedAt: Date.now(), tries: 0, error: '' });
   await done(tx);
   return photo;
 }
@@ -101,11 +115,11 @@ export async function getOriginal(id) {
   return rec ? rec.blob : null;
 }
 
+/** 写真を端末から消す（SharePoint に送った写真は消さない。送信待ちからは外す） */
 export async function deletePhoto(id) {
   const db = await openDB();
-  const tx = db.transaction(['photos', 'originals'], 'readwrite');
-  tx.objectStore('photos').delete(id);
-  tx.objectStore('originals').delete(id);
+  const tx = db.transaction(['photos', 'originals', 'outbox', 'uploads'], 'readwrite');
+  for (const s of ['photos', 'originals', 'outbox', 'uploads']) tx.objectStore(s).delete(id);
   await done(tx);
 }
 
@@ -113,10 +127,9 @@ export async function deletePhoto(id) {
 export async function deleteProject(id) {
   const photos = await photosOf(id);
   const db = await openDB();
-  const tx = db.transaction(['projects', 'photos', 'originals'], 'readwrite');
+  const tx = db.transaction(['projects', 'photos', 'originals', 'outbox', 'uploads'], 'readwrite');
   for (const p of photos) {
-    tx.objectStore('photos').delete(p.id);
-    tx.objectStore('originals').delete(p.id);
+    for (const s of ['photos', 'originals', 'outbox', 'uploads']) tx.objectStore(s).delete(p.id);
   }
   const ps = tx.objectStore('projects');
   const req = ps.get(id);
@@ -157,4 +170,63 @@ export async function putIfNewer(items) {
   }
   await done(tx);
   return count;
+}
+
+// ---------- 送信待ち（outbox） ----------
+export async function countOutbox() {
+  const db = await openDB();
+  return wrap(db.transaction('outbox').objectStore('outbox').count());
+}
+
+/** 送信待ちの写真を、待っている順に */
+export async function listOutbox() {
+  return (await getAll('outbox')).sort((a, b) => a.queuedAt - b.queuedAt);
+}
+
+/** 送り終えた写真を送信待ちから外す。送信中に保存し直された（queuedAt が変わった）ときは外さない */
+export async function finishOutbox(photoId, queuedAt) {
+  const db = await openDB();
+  const tx = db.transaction('outbox', 'readwrite');
+  const os = tx.objectStore('outbox');
+  const req = os.get(photoId);
+  let removed = false;
+  req.onsuccess = () => {
+    if (req.result && req.result.queuedAt === queuedAt) {
+      os.delete(photoId);
+      removed = true;
+    }
+  };
+  await done(tx);
+  return removed;
+}
+
+/** 送信に失敗したことを記録する（queuedAt は変えない） */
+export async function failOutbox(photoId, error) {
+  const db = await openDB();
+  const tx = db.transaction('outbox', 'readwrite');
+  const os = tx.objectStore('outbox');
+  const req = os.get(photoId);
+  req.onsuccess = () => {
+    if (req.result) os.put({ ...req.result, tries: (req.result.tries || 0) + 1, error: String(error || '') });
+  };
+  await done(tx);
+}
+
+/** 送信済みのファイルの item id（photoId ごと）。部分的に書き足す */
+export async function getUpload(photoId) {
+  return (await get('uploads', photoId)) || { photoId };
+}
+
+export async function patchUpload(photoId, patch) {
+  const db = await openDB();
+  const tx = db.transaction('uploads', 'readwrite');
+  const os = tx.objectStore('uploads');
+  const req = os.get(photoId);
+  let next = null;
+  req.onsuccess = () => {
+    next = { ...(req.result || { photoId }), ...patch };
+    os.put(next);
+  };
+  await done(tx);
+  return next;
 }

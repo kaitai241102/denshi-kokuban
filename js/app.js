@@ -6,6 +6,7 @@ import * as auth from './auth.js';
 import { subscribe, setState } from './syncstate.js';
 import { viewSettings, applyConfig, setConfigChangedHandler } from './views-settings.js';
 import { initMasterSync, syncMaster, onRemoteChange, resetSyncCache } from './sync.js';
+import { processQueue, refreshPending, resetUploaderCache } from './uploader.js';
 import { viewProjects, viewProject, viewMaster, viewTypes, viewTypeNew } from './views-setup.js';
 import { viewShoot, viewCamera, viewNewFromFile } from './views-shoot.js';
 import { viewPhoto, viewEdit } from './views-photo.js';
@@ -109,17 +110,20 @@ function mountSyncChip() {
 
 async function startSharePoint() {
   resetSyncCache();
+  resetUploaderCache();
   setState({ configured: config.isConfigured() });
   if (!config.isConfigured()) return;
+  await refreshPending();
   await auth.initAuth();
   // 同期は待たない（画面はすぐ出す）
   syncAll();
 }
 
-/** 共有データの同期と、写真の送信待ちの再送 */
-function syncAll() {
-  if (!config.isConfigured()) return Promise.resolve();
-  return syncMaster();
+/** 共有データの同期と、写真の送信待ちの再送（工事フォルダの item id を先にそろえるため、共有データが先） */
+async function syncAll() {
+  if (!config.isConfigured()) return;
+  await syncMaster();
+  await processQueue();
 }
 
 /** 他の端末の変更を受け取ったら、入力中でなければ今の画面を作り直す */

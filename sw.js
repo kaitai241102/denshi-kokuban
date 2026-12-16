@@ -25,6 +25,7 @@ const ASSETS = [
   './js/sync.js',
   './js/syncstate.js',
   './js/ui.js',
+  './js/uploader.js',
   './js/views-photo.js',
   './js/views-settings.js',
   './js/views-setup.js',
