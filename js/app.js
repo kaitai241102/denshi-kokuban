@@ -5,6 +5,7 @@ import * as config from './config.js';
 import * as auth from './auth.js';
 import { subscribe, setState } from './syncstate.js';
 import { viewSettings, applyConfig, setConfigChangedHandler } from './views-settings.js';
+import { initMasterSync, syncMaster, onRemoteChange, resetSyncCache } from './sync.js';
 import { viewProjects, viewProject, viewMaster, viewTypes, viewTypeNew } from './views-setup.js';
 import { viewShoot, viewCamera, viewNewFromFile } from './views-shoot.js';
 import { viewPhoto, viewEdit } from './views-photo.js';
@@ -93,21 +94,39 @@ function mountSyncChip() {
   const chip = document.getElementById('sync-chip');
   subscribe((s) => {
     chip.classList.toggle('hidden', !s.configured);
-    chip.classList.toggle('warn', s.configured && (s.needLogin || !!s.lastError));
+    const err = s.lastError || s.masterError || s.photoError;
+    chip.classList.toggle('warn', s.configured && (s.needLogin || !!err));
     let text = '同期済み';
     if (s.needLogin) text = 'サインインしてください';
-    else if (s.busy) text = '送信中…';
+    else if (s.masterBusy || s.photoBusy) text = '送信中…';
+    else if (err) text = s.pending ? `送信エラー（未送信 ${s.pending}）` : '送信エラー';
     else if (s.pending) text = `未送信 ${s.pending}`;
     else if (!s.online) text = 'オフライン';
-    else if (s.lastError) text = '送信エラー';
+    else if (s.masterDirty) text = '未同期';
     chip.textContent = '☁ ' + text;
   });
 }
 
 async function startSharePoint() {
+  resetSyncCache();
   setState({ configured: config.isConfigured() });
   if (!config.isConfigured()) return;
   await auth.initAuth();
+  // 同期は待たない（画面はすぐ出す）
+  syncAll();
+}
+
+/** 共有データの同期と、写真の送信待ちの再送 */
+function syncAll() {
+  if (!config.isConfigured()) return Promise.resolve();
+  return syncMaster();
+}
+
+/** 他の端末の変更を受け取ったら、入力中でなければ今の画面を作り直す */
+function rerenderOnRemoteChange() {
+  const safe = /^#\/(shoot|projects|project\/[^/]+|master|types)$/.test(location.hash);
+  const typing = document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && document.activeElement.value;
+  if (safe && !typing && !document.querySelector('#modal-root > *')) render();
 }
 
 async function start() {
@@ -122,9 +141,23 @@ async function start() {
     navigator.storage.persisted().then((p) => (p ? true : navigator.storage.persist())).catch(() => {});
   }
   mountSyncChip();
-  setConfigChangedHandler(startSharePoint);
-  window.addEventListener('online', () => setState({ online: true }));
+  setConfigChangedHandler(startSharePoint, syncAll);
+  initMasterSync();
+  onRemoteChange(rerenderOnRemoteChange);
+  window.addEventListener('online', () => {
+    setState({ online: true });
+    syncAll();
+  });
   window.addEventListener('offline', () => setState({ online: false }));
+  // 画面に戻ってきたとき・開いている間は 5 分ごとに、他の端末の変更を取りに行く
+  let lastKick = Date.now();
+  const kick = () => {
+    if (document.visibilityState !== 'visible' || Date.now() - lastKick < 60_000) return;
+    lastKick = Date.now();
+    syncAll();
+  };
+  document.addEventListener('visibilitychange', kick);
+  setInterval(kick, 5 * 60_000);
 
   // サインインから戻ってきたとき（#code=…）は、画面を出す前に MSAL に処理させる
   const sp = startSharePoint().catch((e) => {

@@ -6,8 +6,10 @@ import { subscribe, setState, resetLastSync } from './syncstate.js';
 
 /** 設定を保存（または削除）した後の後始末。app.js が連携の開始・停止を差し込む */
 let onConfigChanged = () => {};
-export function setConfigChangedHandler(fn) {
+let onSyncNow = () => {};
+export function setConfigChangedHandler(fn, syncNow) {
   onConfigChanged = fn;
+  if (syncNow) onSyncNow = syncNow;
 }
 
 export async function applyConfig(c) {
@@ -45,8 +47,19 @@ function statusCard() {
           ? h('button', { class: 'btn', id: 'sp-signout', onclick: () => auth.signOut().catch((e) => toast(e.message, 5000)) }, 'サインアウト')
           : h('button', { class: 'btn btn-primary', id: 'sp-signin', onclick: () => auth.signIn().catch((e) => toast('サインインを始められませんでした: ' + e.message, 5000)) }, 'Microsoft 365 にサインイン')),
     ];
-    if (s.lastError) rows.push(h('p', { class: 'error', id: 'sp-error' }, s.lastError));
-    if (s.lastSync) rows.push(h('p', { class: 'hint' }, '最後に同期: ' + fmtDateTime(s.lastSync)));
+    rows.push(h('p', { id: 'sp-sync' },
+      `未送信の写真: ${s.pending} 件`,
+      s.masterDirty ? '　共有データ（工事・マスタ・黒板タイプ）: 未同期の変更あり' : '',
+      h('br'),
+      '最後に同期: ' + (s.lastSync ? fmtDateTime(s.lastSync) : 'まだ同期していません'),
+      !s.online ? '（オフライン）' : ''));
+    for (const [k, cls] of [['lastError', 'error'], ['masterError', 'error'], ['photoError', 'error'], ['warning', 'notice-text']]) {
+      if (s[k]) rows.push(h('p', { class: cls, id: 'sp-' + k }, s[k]));
+    }
+    rows.push(h('div', { class: 'btn-row' }, h('button', {
+      class: 'btn', id: 'sp-sync-now', disabled: s.masterBusy || s.photoBusy,
+      onclick: () => onSyncNow(),
+    }, s.masterBusy || s.photoBusy ? '送信中…' : '今すぐ送る・同期する')));
     body.replaceChildren(...rows);
   });
   return { card, unsub };

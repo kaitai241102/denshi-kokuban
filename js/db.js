@@ -72,15 +72,6 @@ export async function getByIndex(store, index, key) {
   return wrap(db.transaction(store).objectStore(store).index(index).getAll(key));
 }
 
-/** 複数レコードの削除を 1 つのトランザクションで行う。items は [store, id] の配列 */
-export async function delMany(items) {
-  if (!items.length) return;
-  const db = await openDB();
-  const tx = db.transaction([...new Set(items.map((i) => i[0]))], 'readwrite');
-  for (const [store, id] of items) tx.objectStore(store).delete(id);
-  await done(tx);
-}
-
 export async function photosOf(projectId) {
   const db = await openDB();
   const list = await wrap(db.transaction('photos').objectStore('photos').index('projectId').getAll(projectId));
@@ -118,6 +109,7 @@ export async function deletePhoto(id) {
   await done(tx);
 }
 
+/** 工事の削除: 端末内の写真と元写真を消し、工事のレコードは同期のため tombstone（deleted: true）にする */
 export async function deleteProject(id) {
   const photos = await photosOf(id);
   const db = await openDB();
@@ -126,6 +118,43 @@ export async function deleteProject(id) {
     tx.objectStore('photos').delete(p.id);
     tx.objectStore('originals').delete(p.id);
   }
-  tx.objectStore('projects').delete(id);
+  const ps = tx.objectStore('projects');
+  const req = ps.get(id);
+  req.onsuccess = () => {
+    if (req.result && !req.result.deleted) ps.put({ ...req.result, deleted: true, updatedAt: Date.now() });
+  };
   await done(tx);
+}
+
+/** キーの順番によらない JSON（内容の比較用） */
+export function stableJSON(v) {
+  if (Array.isArray(v)) return '[' + v.map(stableJSON).join(',') + ']';
+  if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + stableJSON(v[k])).join(',') + '}';
+  return JSON.stringify(v);
+}
+
+/**
+ * 同期で受け取ったレコードを、端末内のものより新しいときだけ書き込む（1 つのトランザクションで読み比べて書く）。
+ * items は [store, record] の配列。戻り値は書き込んだ件数。
+ */
+export async function putIfNewer(items) {
+  if (!items.length) return 0;
+  const db = await openDB();
+  const tx = db.transaction([...new Set(items.map((i) => i[0]))], 'readwrite');
+  let count = 0;
+  for (const [store, rec] of items) {
+    const os = tx.objectStore(store);
+    const req = os.get(rec.id);
+    req.onsuccess = () => {
+      const cur = req.result;
+      const newer = !cur || (rec.updatedAt || 0) > (cur.updatedAt || 0)
+        || ((rec.updatedAt || 0) === (cur.updatedAt || 0) && stableJSON(rec) !== stableJSON(cur));
+      if (newer) {
+        os.put(rec);
+        count++;
+      }
+    };
+  }
+  await done(tx);
+  return count;
 }

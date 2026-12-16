@@ -108,6 +108,7 @@ body.fullscreen main { padding: 0; max-width: none; }
 .error { color: var(--danger); }
 .notice { border-left: 6px solid #e0a800; background: #fffbea; }
 .notice p { margin: 6px 0; font-size: 15px; }
+.notice-text { color: #7a5b00; background: #fffbea; border-radius: 8px; padding: 8px 10px; }
 
 .field { display: block; margin-bottom: 14px; }
 .field-label { display: block; font-size: 14px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }

@@ -7,11 +7,14 @@ const state = {
   account: '', // サインインしている人の表示名（メールアドレス）
   needLogin: false, // サインインしていない・トークン切れ
   online: navigator.onLine,
-  busy: false,
+  masterBusy: false, // 共有データを同期中
+  photoBusy: false, // 写真を送信中
   pending: 0, // 未送信の写真の件数
   masterDirty: false, // 共有データ（工事・マスタ・黒板タイプ）に未送信の変更がある
   lastSync: Number(localStorage.getItem(LAST_SYNC_KEY)) || 0,
-  lastError: '',
+  lastError: '', // サインインまわりのエラー
+  masterError: '', // 共有データの同期のエラー
+  photoError: '', // 写真の送信のエラー
   warning: '', // master.json が壊れていたときなどの注意
 };
 
@@ -41,5 +44,5 @@ export function subscribe(fn) {
 
 export function resetLastSync() {
   localStorage.removeItem(LAST_SYNC_KEY);
-  setState({ lastSync: 0, lastError: '', warning: '' });
+  setState({ lastSync: 0, lastError: '', masterError: '', photoError: '', warning: '' });
 }

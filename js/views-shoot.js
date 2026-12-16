@@ -125,7 +125,7 @@ function cameraErrorText(e) {
 export async function viewCamera(main) {
   const cfg = loadCfg();
   const [project, types] = await Promise.all([cfg.projectId ? store.getProject(cfg.projectId) : null, store.listTypes()]);
-  if (!project) {
+  if (!project || project.deleted) {
     location.replace('#/shoot');
     return;
   }

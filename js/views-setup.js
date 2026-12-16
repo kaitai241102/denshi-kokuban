@@ -5,14 +5,20 @@ import * as db from './db.js';
 import { paintBoardCanvas, MEMO_KEY, valueKey } from './board.js';
 import { setShootProject } from './views-shoot.js';
 import { projectZipFile, buildComposites, progressDialog, readyDialog, canShareFiles } from './export.js';
+import { isConfigured } from './config.js';
 
 // ---------- 端末内保存の注意 ----------
 export function storageNotice() {
   const status = h('p', { class: 'hint' }, '保存状況を確認中…');
-  const box = h('div', { class: 'card notice' },
-    h('strong', null, '写真はこの端末の中だけに保存されます'),
-    h('p', null, 'Safari の「履歴と Web サイトデータを消去」や、アプリを長い間使わなかったときに、写真が消えることがあります。撮った写真はこまめに「書き出し」で写真アプリやファイルへ保存してください。'),
-    status);
+  const box = isConfigured()
+    ? h('div', { class: 'card notice' },
+      h('strong', null, '写真は SharePoint の工事フォルダにも送ります'),
+      h('p', null, '送るまでの写真（未送信）はこの端末の中にだけあります。Safari の「履歴と Web サイトデータを消去」などで消えることがあるので、未送信の写真が残っているときは電波のある所でアプリを開いてください。'),
+      status)
+    : h('div', { class: 'card notice' },
+      h('strong', null, '写真はこの端末の中だけに保存されます'),
+      h('p', null, 'Safari の「履歴と Web サイトデータを消去」や、アプリを長い間使わなかったときに、写真が消えることがあります。撮った写真はこまめに「書き出し」で写真アプリやファイルへ保存してください。'),
+      status);
   (async () => {
     const parts = [];
     if (navigator.storage && navigator.storage.persisted) {
@@ -31,6 +37,7 @@ export function storageNotice() {
 // ---------- 工事一覧と登録 ----------
 export async function viewProjects(main) {
   const [projects, counts] = await Promise.all([store.listProjects(), db.countPhotos()]);
+  const orphans = await store.listOrphanProjects(counts);
   const name = h('input', { type: 'text', id: 'pj-name', placeholder: '例: ○○マンション新築工事', required: true, autocomplete: 'off' });
   const contractor = h('input', { type: 'text', id: 'pj-contractor', placeholder: '例: サンプル建設株式会社', autocomplete: 'off' });
   const form = h('form', {
@@ -58,6 +65,13 @@ export async function viewProjects(main) {
       h('span', { class: 'list-main' }, h('span', { class: 'list-title' }, p.name), h('span', { class: 'list-sub' }, p.contractor || '施工業者名なし')),
       h('span', { class: 'badge' }, `${counts[p.id] || 0} 枚`)));
   }
+  // 他の端末で削除された工事でも、この端末に写真が残っていれば見られるようにする
+  for (const p of orphans) {
+    list.append(h('a', { class: 'list-item', href: '#/project/' + p.id },
+      h('span', { class: 'folder-icon', 'aria-hidden': 'true' }, '📁'),
+      h('span', { class: 'list-main' }, h('span', { class: 'list-title' }, p.name, h('span', { class: 'tag' }, '削除済みの工事')), h('span', { class: 'list-sub' }, '他の端末で削除されました（この端末に写真が残っています）')),
+      h('span', { class: 'badge' }, `${counts[p.id] || 0} 枚`)));
+  }
   main.append(storageNotice(), form, list);
 }
 
@@ -73,11 +87,12 @@ export async function viewProject(main, id) {
   const urls = [];
 
   const head = h('div', { class: 'card' },
+    project.deleted ? h('p', { class: 'notice-text' }, 'この工事は他の端末で削除されました。この端末に残っている写真は見る・書き出すことができます。') : null,
     h('div', { class: 'row-between' },
       h('div', null, h('h2', { class: 'tight' }, '📁 ' + project.name), h('p', { class: 'hint' }, `施工業者: ${project.contractor || '（なし）'}　写真 ${photos.length} 枚`)),
       h('a', { class: 'btn', href: '#/projects' }, '← 工事一覧')),
     h('div', { class: 'btn-row' },
-      h('button', { class: 'btn btn-primary', onclick: () => { setShootProject(id); location.hash = '#/shoot'; } }, 'この工事で撮影'),
+      project.deleted ? null : h('button', { class: 'btn btn-primary', onclick: () => { setShootProject(id); location.hash = '#/shoot'; } }, 'この工事で撮影'),
       h('button', { class: 'btn', id: 'btn-zip', disabled: !photos.length, onclick: exportZip }, 'まとめて書き出し（zip）'),
       h('button', { class: 'btn', id: 'btn-share-all', disabled: !photos.length, onclick: shareAll }, '写真をまとめて共有'),
       h('button', { class: 'btn btn-danger', onclick: removeProject }, '工事を削除')));
@@ -112,7 +127,9 @@ export async function viewProject(main, id) {
   }
 
   async function removeProject() {
-    const ok = await confirmDialog(`工事「${project.name}」と、その中の写真 ${photos.length} 枚をこの端末から削除します。元に戻せません。`, { okLabel: '削除する', danger: true });
+    const ok = await confirmDialog(isConfigured()
+      ? `工事「${project.name}」を削除し、この端末の写真 ${photos.length} 枚を消します。ほかの端末の工事一覧からも消えます。SharePoint 上の工事フォルダと写真は消えません。`
+      : `工事「${project.name}」と、その中の写真 ${photos.length} 枚をこの端末から削除します。元に戻せません。`, { okLabel: '削除する', danger: true });
     if (!ok) return;
     await store.deleteProject(id);
     toast('工事を削除しました');
