@@ -152,9 +152,11 @@ export function processQueue() {
       do {
         again = false;
         let lastError = '';
+        let sent = 0;
         for (const entry of await db.listOutbox()) {
           try {
             await uploadPhoto(entry);
+            sent++;
           } catch (e) {
             if (e instanceof AuthRequiredError || e instanceof OfflineError) throw e;
             console.error(e);
@@ -164,8 +166,9 @@ export function processQueue() {
             await refreshPending();
           }
         }
-        setState({ photoError: lastError ? '写真を送れませんでした: ' + lastError : '', needLogin: false });
-        if (!lastError) setState({ lastSync: Date.now() });
+        setState({ photoError: lastError ? '写真を送れませんでした: ' + lastError : '' });
+        // 実際に送れたときだけ「サインイン済み・最後に同期した日時」を更新する（送信待ちが空なら何も変えない）
+        if (sent) setState({ needLogin: false, ...(lastError ? {} : { lastSync: Date.now() }) });
       } while (again);
     } catch (e) {
       reportError(e, 'photoError');
