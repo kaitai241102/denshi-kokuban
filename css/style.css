@@ -54,6 +54,12 @@ body {
 .appbar-sync.warn { background: #e0a800; color: #1b1f1c; font-weight: 600; }
 .appbar-gear { margin-left: auto; color: #fff; font-size: 22px; text-decoration: none; min-width: 40px; text-align: center; }
 .appbar-sync:not(.hidden) + .appbar-gear { margin-left: 0; }
+@media (max-width: 560px) {
+  /* 狭い画面で状態表示が出ているときは、アプリ名を隠して画面名を見せる */
+  .appbar:has(.appbar-sync:not(.hidden)) .appbar-name,
+  .appbar:has(.appbar-sync:not(.hidden)) .appbar-sep { display: none; }
+  .appbar-sync { font-size: 13px; padding: 4px 8px; }
+}
 
 main {
   padding: 16px calc(var(--safe-right) + 16px) calc(var(--tabbar-h) + var(--safe-bottom) + 24px) calc(var(--safe-left) + 16px);
