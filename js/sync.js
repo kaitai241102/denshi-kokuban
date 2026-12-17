@@ -1,7 +1,8 @@
 // 共有データ（工事・マスタの項目と値・黒板タイプ）を SharePoint の「電子黒板/_共有データ/master.json」と同期する。
 // - マージは id ごとに updatedAt が新しい方を採る。削除は tombstone（deleted: true）で伝える
 // - 書き込みは eTag の If-Match で行い、412（他の端末が先に書いた）なら取り直してマージし、やり直す
-// - 起動時・オンライン復帰時・端末内の変更時に同期する。つながらないときは端末内だけで動き、後で同期する
+// - 起動時・オンライン復帰時・端末内の変更時と、画面を開いている間は定期的に同期する。つながらないときは端末内だけで動き、後で同期する
+// - 最後に読み書きした master.json の eTag を覚えておき、変わっていなければ中身を取りに行かない（1 回の確認は一覧の取得 1 回）
 import * as store from './store.js';
 import * as graph from './graph.js';
 import { getConfig } from './config.js';
@@ -14,6 +15,7 @@ export const SHARED_DIR = '_共有データ';
 export const MASTER_FILE = 'master.json';
 const FORMAT = 'denshi-kokuban-master';
 const DIRTY_KEY = 'dk-sync-dirty';
+const ETAG_KEY = 'dk-master-etag';
 const MAX_TRIES = 5;
 
 // ---------- マージ ----------
@@ -86,11 +88,27 @@ export function onRemoteChange(fn) {
   return () => remoteListeners.delete(fn);
 }
 
+/** 最後に読み書きした master.json の版（eTag）。接続先ごとに覚える */
+function knownEtag() {
+  try {
+    const j = JSON.parse(localStorage.getItem(ETAG_KEY) || 'null');
+    return j && j.root === graph.rootFolderId() ? j.eTag : '';
+  } catch {
+    return '';
+  }
+}
+function rememberEtag(eTag) {
+  if (eTag) localStorage.setItem(ETAG_KEY, JSON.stringify({ root: graph.rootFolderId(), eTag }));
+  else localStorage.removeItem(ETAG_KEY);
+}
+
 async function syncOnce() {
   const dir = await sharedDir();
   let received = 0;
   for (let i = 0; i < MAX_TRIES; i++) {
     const item = await graph.findChild(dir, MASTER_FILE);
+    // SharePoint 側が前回から変わっておらず、端末内にも未送信の変更がなければ、中身は取らない
+    if (item && i === 0 && item.eTag && item.eTag === knownEtag() && localStorage.getItem(DIRTY_KEY) !== '1') break;
     let remote = emptyDoc();
     let broken = false;
     if (item) {
@@ -108,11 +126,16 @@ async function syncOnce() {
     const local = await store.exportShared();
     const { doc, toLocal, remoteChanged } = mergeShared(local, remote);
     if (toLocal.length) received += await store.importShared(toLocal);
-    if (item && !broken && !remoteChanged) break;
+    if (item && !broken && !remoteChanged) {
+      rememberEtag(item.eTag);
+      break;
+    }
     const blob = new Blob([JSON.stringify({ format: FORMAT, version: 1, updatedAt: Date.now(), ...doc })], { type: 'application/json' });
     try {
-      if (item) await graph.replaceContent(item.id, blob, { ifMatch: item.eTag });
-      else await graph.uploadNew(dir, MASTER_FILE, blob, 'fail');
+      const written = item
+        ? await graph.replaceContent(item.id, blob, { ifMatch: item.eTag })
+        : await graph.uploadNew(dir, MASTER_FILE, blob, 'fail');
+      rememberEtag(written && written.eTag);
       break;
     } catch (e) {
       // 412: 読んだ後に他の端末が書いた / 409: 同時に最初の master.json を作った → 読み直してやり直す
@@ -216,4 +239,5 @@ export function initMasterSync() {
 export function resetSyncCache() {
   sharedDirId = null;
   sharedDirFor = '';
+  localStorage.removeItem(ETAG_KEY);
 }

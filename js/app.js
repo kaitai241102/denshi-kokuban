@@ -25,6 +25,14 @@ const routes = [
   { re: /^#\/settings$/, view: viewSettings, tab: '', title: '設定（SharePoint 連携）' },
 ];
 
+// 他の端末の変更を取りに行く間隔（画面を開いている間）
+const POLL_MS = 45_000;
+// ほかのアプリから戻ったとき・画面を開いたときに取りに行くが、直前に取ったばかりなら省く
+const KICK_GAP_RETURN = 5_000;
+const KICK_GAP_OPEN = 10_000;
+// 開いたときに取りに行く画面（撮影の準備・工事・マスタ・黒板タイプ）
+const SYNC_ON_OPEN = /^#\/(shoot|projects|project\/[^/]+|master|types)$/;
+
 let cleanup = null;
 let renderSeq = 0;
 
@@ -154,15 +162,19 @@ async function start() {
     syncAll();
   });
   window.addEventListener('offline', () => setState({ online: false }));
-  // 画面に戻ってきたとき・開いている間は 5 分ごとに、他の端末の変更を取りに行く
+  // 他の端末の変更を取りに行く: 開いている間は POLL_MS ごと、ほかのアプリから戻ったとき、撮影・準備の画面を開いたとき。
+  // 変わっていなければ 1 回の確認は Graph への要求 1 回（master.json の一覧）なので、数人が同時に使っても制限に当たらない
   let lastKick = Date.now();
-  const kick = () => {
-    if (document.visibilityState !== 'visible' || Date.now() - lastKick < 60_000) return;
+  const kick = (minGap) => {
+    if (document.visibilityState !== 'visible' || Date.now() - lastKick < minGap) return;
     lastKick = Date.now();
     syncAll();
   };
-  document.addEventListener('visibilitychange', kick);
-  setInterval(kick, 5 * 60_000);
+  document.addEventListener('visibilitychange', () => kick(KICK_GAP_RETURN));
+  setInterval(() => kick(POLL_MS - 5_000), POLL_MS);
+  window.addEventListener('hashchange', () => {
+    if (SYNC_ON_OPEN.test(location.hash)) kick(KICK_GAP_OPEN);
+  });
 
   // サインインから戻ってきたとき（#code=…）は、画面を出す前に MSAL に処理させる
   const sp = startSharePoint().catch((e) => {
