@@ -9,6 +9,8 @@ import { photoEditor } from './editor.js';
 import { savePhotoAndQueue } from './uploader.js';
 
 const KEY = 'dk-shoot';
+// 撮影の準備を 2 列（左に入力欄、右にプレビュー）にする画面。css/style.css の同じ条件と合わせる
+const WIDE_LAYOUT = '(min-width: 900px), (orientation: landscape) and (min-width: 600px)';
 
 /** 撮影の設定（前回の内容を覚えておく。撮影日を入れるかどうかも前回の選択を使い、初めては入れる） */
 function loadCfg() {
@@ -110,9 +112,37 @@ export async function viewShoot(main) {
 
   const preview = h('canvas', { id: 'shoot-preview', class: 'board-preview' });
   const previewBox = h('div', { class: 'preview-box' }, preview);
+  const actions = h('div', { class: 'shoot-actions' },
+    h('button', { class: 'btn btn-primary', id: 'open-camera', onclick: () => { saveCfg(cfg); location.hash = '#/camera'; } }, h('span', null, '📷 ', h('span', { class: 'wide-only' }, 'この黒板で'), '撮影する')),
+    h('button', { class: 'btn', id: 'pick-file', onclick: () => { saveCfg(cfg); pickFromFiles(cfg.projectId); } }, h('span', null, '🖼 ファイルから選ぶ', h('span', { class: 'wide-only' }, '（写真ライブラリ）'))),
+    h('button', { class: 'btn', id: 'use-file', onclick: () => { saveCfg(cfg); captureWithFileInput(cfg.projectId); } }, h('span', null, h('span', { class: 'wide-only' }, '端末の'), 'カメラアプリで撮る')));
+  const previewCard = h('div', { class: 'card shoot-preview-card' }, h('h3', null, '黒板のプレビュー'), previewBox);
+  const side = h('div', { class: 'shoot-side' });
+  const layout = h('div', { class: 'shoot-layout compact' });
+  // 縦長の画面: プレビュー（上に固定）→ 入力欄 → 撮影のボタン（下に固定）を並べる。横長の画面: 左に入力欄、右にプレビューとボタンの列。
+  // 並びは CSS の order や display: contents では作らずに要素を組み替える（WebKit＝Safari では display: contents の子の sticky が効かない）
+  const arrange = () => {
+    if (matchMedia(WIDE_LAYOUT).matches) {
+      if (side.parentNode !== layout) {
+        side.append(previewCard, actions);
+        layout.append(side);
+      }
+    } else if (previewCard.parentNode !== layout) {
+      side.remove();
+      layout.prepend(previewCard);
+      layout.append(actions);
+    }
+  };
   const paint = () => {
-    const w = Math.min(previewBox.clientWidth || 320, 560);
-    paintBoardCanvas(preview, w, findType(types, cfg.typeId), boardData(cfg, project(), Date.now()));
+    const type = findType(types, cfg.typeId);
+    // プレビューは画面の上（縦長の画面）か右の列（横長の画面）に固定するので、入力欄と同時に見える高さに収める
+    const top = document.querySelector('.appbar').getBoundingClientRect().height;
+    const bottom = document.querySelector('.tabbar').getBoundingClientRect().height;
+    layout.style.setProperty('--sticky-top', top + 'px');
+    const avail = window.innerHeight - top - bottom - actions.offsetHeight;
+    const maxH = matchMedia(WIDE_LAYOUT).matches ? avail - 72 : avail * 0.36;
+    const w = Math.max(160, Math.min(previewBox.clientWidth || 320, 560, maxH * type.aspect));
+    paintBoardCanvas(preview, w, type, boardData(cfg, project(), Date.now()));
   };
   const changed = () => { saveCfg(cfg); paint(); };
 
@@ -125,21 +155,20 @@ export async function viewShoot(main) {
   }, projects.map((p) => h('option', { value: p.id, selected: p.id === cfg.projectId }, p.name)));
 
   renderForm();
-  main.append(h('div', { class: 'shoot-layout' },
-    h('div', { class: 'card' },
-      h('label', { class: 'field' }, h('span', { class: 'field-label' }, '工事名（写真の保存先フォルダ）'), projectSel),
-      formBox),
-    h('div', { class: 'card shoot-side' },
-      h('h3', null, '黒板のプレビュー'),
-      previewBox,
-      h('div', { class: 'btn-col' },
-        h('button', { class: 'btn btn-primary btn-large', id: 'open-camera', onclick: () => { saveCfg(cfg); location.hash = '#/camera'; } }, '📷 この黒板で撮影する'),
-        h('button', { class: 'btn', id: 'pick-file', onclick: () => { saveCfg(cfg); pickFromFiles(cfg.projectId); } }, '🖼 ファイルから選ぶ（写真ライブラリ）'),
-        h('button', { class: 'btn', id: 'use-file', onclick: () => { saveCfg(cfg); captureWithFileInput(cfg.projectId); } }, '端末のカメラアプリで撮る（撮影後に黒板を配置）')))));
+  layout.append(h('div', { class: 'card shoot-form' },
+    h('label', { class: 'field' }, h('span', { class: 'field-label' }, '保存先の工事'), projectSel),
+    formBox));
+  arrange();
+  main.append(layout);
   paint();
   const ro = new ResizeObserver(paint);
   ro.observe(previewBox);
-  return () => ro.disconnect();
+  const onResize = () => { arrange(); paint(); };
+  window.addEventListener('resize', onResize);
+  return () => {
+    ro.disconnect();
+    window.removeEventListener('resize', onResize);
+  };
 }
 
 // ---------- カメラ画面 ----------

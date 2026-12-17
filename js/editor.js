@@ -19,6 +19,8 @@ export async function photoEditor(main, o) {
     showDate: o.board.showDate !== false, // 設定のない（前の版で撮った）写真は日付入り
   };
   const stage = h('div', { class: 'stage editor-stage' });
+  // 縦長の画面では、写真の縦横比に合わせて写真の枠の高さを決める（上下に黒い余白を作らず、入力欄を広く取る）
+  stage.style.setProperty('--ar', String(image.w / image.h));
   const img = h('img', { src: image.url, alt: '写真', draggable: 'false' });
   const placer = new BoardPlacer(stage, img, { getSize: () => ({ w: image.w, h: image.h }) });
 
@@ -37,13 +39,15 @@ export async function photoEditor(main, o) {
     },
   }, o.saveLabel || '保存');
 
-  const panel = h('div', { class: 'editor-panel' },
-    h('div', { class: 'row-between' },
+  // 見出しと保存ボタンは固定し、間の入力欄だけをスクロールする（写真と保存ボタンが常に見える）
+  const panel = h('div', { class: 'editor-panel compact' },
+    h('div', { class: 'editor-head' },
       h('h2', { class: 'tight' }, o.heading || '黒板の編集'),
-      h('button', { class: 'btn', onclick: o.onCancel }, 'キャンセル')),
-    h('p', { class: 'hint' }, '黒板は指でドラッグして移動、2 本指で広げる・狭める、または右下の丸をドラッグして大きさを変えられます。'),
-    form,
-    h('div', { class: 'btn-row' }, saveBtn));
+      h('button', { class: 'btn btn-small', onclick: o.onCancel }, 'キャンセル')),
+    h('div', { class: 'editor-scroll' },
+      h('p', { class: 'hint' }, '黒板はドラッグで移動、2 本指か右下の丸で大きさを変えられます。'),
+      form),
+    h('div', { class: 'editor-foot' }, saveBtn));
 
   main.append(h('div', { class: 'editor' }, stage, panel));
   placer.setBoard(findType(o.types, cfg.typeId), boardData(cfg, o.project, o.createdAt), o.board.rect || null);
