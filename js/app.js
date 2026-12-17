@@ -136,6 +136,7 @@ function rerenderOnRemoteChange() {
 async function start() {
   try {
     await store.ensureBuiltinFields();
+    await store.ensureRowFields();
   } catch (e) {
     console.error(e);
     toast('データの保存場所を開けませんでした。プライベートブラウズでは使えません。', 6000);

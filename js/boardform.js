@@ -1,6 +1,6 @@
 // 黒板の記入フォーム（黒板タイプ・各欄の値・文字サイズ）。撮影前の準備と、保存した写真の編集で共通に使う。
 import { h, toast } from './ui.js';
-import { findType, valueKey, MEMO_KEY } from './board.js';
+import { findType, valueKey, rowValue, MEMO_KEY } from './board.js';
 import * as store from './store.js';
 
 const MANUAL = '__manual__';
@@ -78,12 +78,13 @@ export function boardForm(cfg, ctx) {
         pct)));
   }
 
-  // マスタ項目の欄: ドロップダウンで選ぶか、手入力して必要ならマスタに追加する
+  // マスタ項目の欄: ドロップダウンで選ぶか、手入力して必要ならマスタに追加する。
+  // 旧版のキー（legacyKey）にしか値がない写真は、その値を手入力の値として見せる（変えたら新しいキーに書く）
   function fieldInput(row) {
     const key = valueKey(row);
     const field = ctx.fields.find((f) => f.id === row.fieldId);
     const options = field ? field.values.map((v) => v.value) : [];
-    const cur = cfg.values[key] || '';
+    const cur = rowValue(cfg.values, row) || '';
     const isManual = cur !== '' && !options.includes(cur);
 
     const text = h('input', {

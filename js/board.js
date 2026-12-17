@@ -6,18 +6,21 @@ export const FONT_FAMILY = '"Hiragino Sans","Hiragino Kaku Gothic ProN","Yu Goth
 export const BOARD_COLOR = '#1e5b3c';
 export const LINE_COLOR = 'rgba(255,255,255,0.92)';
 
-// 標準の項目。id は端末をまたいで同じになるよう固定の UUID にしている（将来の共有を見越して）
+// 標準の項目。id は端末をまたいで同じになるよう固定の UUID にしている（SharePoint の master.json でも同じ id）
 export const BUILTIN_FIELDS = [
   { id: '8d1f3c2a-5b6e-4c7d-9e0f-1a2b3c4d5e01', label: '工種' },
   { id: '8d1f3c2a-5b6e-4c7d-9e0f-1a2b3c4d5e02', label: '測点' },
   { id: '8d1f3c2a-5b6e-4c7d-9e0f-1a2b3c4d5e03', label: '施工内容' },
+  { id: '8d1f3c2a-5b6e-4c7d-9e0f-1a2b3c4d5e04', label: '工事場所' },
 ];
-const [F_KOSHU, F_SOKUTEN, F_NAIYO] = BUILTIN_FIELDS.map((f) => f.id);
+const [F_KOSHU, F_SOKUTEN, F_NAIYO, F_BASHO] = BUILTIN_FIELDS.map((f) => f.id);
 
 /*
  * 黒板タイプの形
  *   aspect: 幅 / 高さ
- *   rows:   上から並ぶ欄。kind は project（工事名を自動表示）/ field（マスタ項目）/ text（自由入力の欄）
+ *   rows:   上から並ぶ欄。kind は project（工事名を自動表示）/ field（マスタ項目）/ text（自由入力の欄。旧版の形）
+ *           field の legacyKey は、マスタ項目に結び付ける前（text の欄だったころ）の記入値のキー。
+ *           古い写真の記入値をそのまま読むために使う（rowValue）
  *   memo:   下の自由記述欄。'center'（中央揃え）/ 'left'（左上揃え）/ null（なし）
  *   下端には必ず施工業者名と日付を入れる
  */
@@ -42,7 +45,7 @@ export const BUILTIN_TYPES = [
     aspect: 4 / 3,
     rows: [
       { kind: 'project', label: '工事件名' },
-      { kind: 'text', label: '工事場所' },
+      { kind: 'field', fieldId: F_BASHO, label: '工事場所', legacyKey: 't:工事場所' },
     ],
     memo: 'left',
   },
@@ -55,6 +58,63 @@ export function valueKey(row) {
   return null;
 }
 export const MEMO_KEY = 'memo';
+
+/**
+ * 欄の記入値。マスタ項目の欄で新しいキーに値がなければ、旧版のキー（legacyKey）の値を使う。
+ * 新しいキーがあれば空でもそちらを採る（編集で消した値が古い値に戻らないように）
+ */
+export function rowValue(values, row) {
+  const v = values || {};
+  const k = valueKey(row);
+  if (k && Object.prototype.hasOwnProperty.call(v, k)) return v[k];
+  if (row.legacyKey && Object.prototype.hasOwnProperty.call(v, row.legacyKey)) return v[row.legacyKey];
+  return undefined;
+}
+
+// 文字列から 128 ビットのハッシュ（cyrb128）。暗号用ではなく、同じ文字列から同じ id を作るため
+function hash128(str) {
+  let h1 = 1779033703, h2 = 3144134277, h3 = 1013904242, h4 = 2773480762;
+  for (let i = 0; i < str.length; i++) {
+    const k = str.charCodeAt(i);
+    h1 = h2 ^ Math.imul(h1 ^ k, 597399067);
+    h2 = h3 ^ Math.imul(h2 ^ k, 2869860233);
+    h3 = h4 ^ Math.imul(h3 ^ k, 951274213);
+    h4 = h1 ^ Math.imul(h4 ^ k, 2716044559);
+  }
+  h1 = Math.imul(h3 ^ (h1 >>> 18), 597399067);
+  h2 = Math.imul(h4 ^ (h2 >>> 22), 2869860233);
+  h3 = Math.imul(h1 ^ (h3 >>> 17), 951274213);
+  h4 = Math.imul(h2 ^ (h4 >>> 19), 2716044559);
+  h1 ^= h2 ^ h3 ^ h4; h2 ^= h1; h3 ^= h1; h4 ^= h1;
+  return [h1, h2, h3, h4].map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('');
+}
+
+/**
+ * 旧版の自由項目（text の欄）を結び付けるマスタ項目の id。
+ * 標準の項目と同じ名前ならその項目、それ以外は名前から決まる UUID の形の id にする。
+ * どの端末で読み替えても同じ id になるので、別々の端末で項目を作っても同期で 1 つにまとまる
+ */
+export function textRowFieldId(label) {
+  const b = BUILTIN_FIELDS.find((f) => f.label === label);
+  if (b) return b.id;
+  const x = hash128('denshi-kokuban:text-row:' + label);
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-8${x.slice(13, 16)}-${((parseInt(x[16], 16) & 3) | 8).toString(16)}${x.slice(17, 20)}-${x.slice(20, 32)}`;
+}
+
+/**
+ * 黒板タイプを画面・描画で使う形にする。旧版で作った自由項目（text の欄）は、同じ名前のマスタ項目の欄として扱う。
+ * 保存しているタイプの記録（master.json に載るもの）は書き換えない。古い版のアプリを開いたままの端末が
+ * 同じタイプを今までどおり読めるようにするため
+ */
+export function normalizeType(type) {
+  if (!type.rows || !type.rows.some((r) => r.kind === 'text')) return type;
+  return {
+    ...type,
+    rows: type.rows.map((r) => (r.kind === 'text'
+      ? { kind: 'field', fieldId: textRowFieldId(r.label), label: r.label, legacyKey: valueKey(r) }
+      : r)),
+  };
+}
 
 export function findType(types, id) {
   return types.find((t) => t.id === id) || types[0] || BUILTIN_TYPES[0];
@@ -156,7 +216,7 @@ export function drawBoard(ctx, x0, y0, W, type, d) {
     ctx.textAlign = 'center';
     ctx.fillText(lab.text, ix + labelW / 2, cy);
 
-    const raw = row.kind === 'project' ? d.projectName : values[valueKey(row)];
+    const raw = row.kind === 'project' ? d.projectName : rowValue(values, row);
     const text = String(raw || '').replace(/\s*\r?\n\s*/g, ' ');
     if (text) {
       const v = fitText(ctx, text, iw - labelW - padX * 2, rowFont);

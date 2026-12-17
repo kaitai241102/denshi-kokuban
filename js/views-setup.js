@@ -155,7 +155,7 @@ export async function viewMaster(main) {
   const fields = await store.listFields();
   main.append(h('div', { class: 'card' },
     h('h2', null, 'マスタ'),
-    h('p', { class: 'hint' }, '各項目の値を登録しておくと、撮影のときにドロップダウンで選べます。工種・測点・施工内容のほかに項目を追加できます。')));
+    h('p', { class: 'hint' }, '各項目の値を登録しておくと、撮影のときにドロップダウンで選べます。工種・測点・施工内容・工事場所のほかに項目を追加できます。')));
 
   for (const f of fields) {
     const input = h('input', { type: 'text', placeholder: `${f.label}の値を入力`, 'data-field': f.id });
@@ -189,7 +189,7 @@ export async function viewMaster(main) {
       h('div', { class: 'input-row' }, input, h('button', { class: 'btn', onclick: add }, '追加'))));
   }
 
-  const newLabel = h('input', { type: 'text', id: 'new-field', placeholder: '例: 工事場所、使用材料' });
+  const newLabel = h('input', { type: 'text', id: 'new-field', placeholder: '例: 使用材料、天候' });
   main.append(h('div', { class: 'card' },
     h('h3', null, '項目を追加'),
     h('div', { class: 'input-row' }, newLabel, h('button', {
@@ -279,23 +279,25 @@ export async function viewTypeNew(main) {
     h('option', { value: 'center' }, 'あり（中央に書く）'),
     h('option', { value: '' }, 'なし'));
 
-  // 追加できる欄の候補
+  // 追加できる欄の候補。工事名以外はすべてマスタの項目に結び付けた欄にする（候補から選べて、手入力の値をマスタに追加できる）
   const addSel = h('select', { id: 'row-add' },
     h('option', { value: 'project' }, '工事名（自動で入る）'),
     fields.map((f) => h('option', { value: 'field:' + f.id }, `${f.label}（マスタから選ぶ）`)),
-    h('option', { value: 'text' }, '自由項目（名前を付けて手入力）'));
-  const freeLabel = h('input', { type: 'text', id: 'row-free-label', placeholder: '自由項目の名前', class: 'hidden' });
-  addSel.addEventListener('change', () => freeLabel.classList.toggle('hidden', addSel.value !== 'text'));
+    h('option', { value: 'new' }, '新しい項目（名前を付けてマスタに作る）'));
+  const freeLabel = h('input', { type: 'text', id: 'row-free-label', placeholder: '新しい項目の名前（例: 使用材料）', class: 'hidden' });
+  addSel.addEventListener('change', () => freeLabel.classList.toggle('hidden', addSel.value !== 'new'));
 
   function addRow() {
     if (draft.rows.length >= 8) { toast('欄は 8 つまでです'); return; }
     const v = addSel.value;
     if (v === 'project') draft.rows.push({ kind: 'project', label: '工事名' });
-    else if (v === 'text') {
+    else if (v === 'new') {
       const l = freeLabel.value.trim();
-      if (!l) { toast('自由項目の名前を入力してください'); return; }
-      if (draft.rows.some((r) => r.kind === 'text' && r.label === l)) { toast('同じ名前の自由項目があります'); return; }
-      draft.rows.push({ kind: 'text', label: l });
+      if (!l) { toast('新しい項目の名前を入力してください'); return; }
+      if (draft.rows.some((r) => r.kind === 'field' && r.label === l)) { toast('同じ名前の欄があります'); return; }
+      // マスタに同じ名前の項目があればそれを使う。なければ保存するときにマスタへ項目を作る（fieldId なし）
+      const f = fields.find((x) => x.label === l);
+      draft.rows.push(f ? { kind: 'field', fieldId: f.id, label: f.label } : { kind: 'field', fieldId: null, label: l });
       freeLabel.value = '';
     } else {
       const f = fields.find((x) => 'field:' + x.id === v);
@@ -308,12 +310,13 @@ export async function viewTypeNew(main) {
     rowsBox.replaceChildren();
     if (!draft.rows.length) rowsBox.append(h('p', { class: 'hint' }, '欄がありません（メモ欄と施工業者名・日付だけの黒板になります）'));
     draft.rows.forEach((r, i) => {
+      // 新しい項目の欄は、名前がそのままマスタの項目名になるので変えられないようにする
       const label = h('input', {
-        type: 'text', value: r.label, 'aria-label': '欄の名前', disabled: r.kind === 'text',
+        type: 'text', value: r.label, 'aria-label': '欄の名前', disabled: r.kind === 'field' && !r.fieldId,
         oninput: () => { r.label = label.value; paintPreview(); },
       });
       rowsBox.append(h('div', { class: 'row-item' },
-        h('span', { class: 'row-kind' }, r.kind === 'project' ? '工事名' : r.kind === 'field' ? 'マスタ' : '自由'),
+        h('span', { class: 'row-kind' }, r.kind === 'project' ? '工事名' : r.fieldId ? 'マスタ' : '新項目'),
         label,
         h('button', { class: 'btn btn-icon', 'aria-label': '上へ', disabled: i === 0, onclick: () => { [draft.rows[i - 1], draft.rows[i]] = [draft.rows[i], draft.rows[i - 1]]; redraw(); } }, '↑'),
         h('button', { class: 'btn btn-icon', 'aria-label': '下へ', disabled: i === draft.rows.length - 1, onclick: () => { [draft.rows[i + 1], draft.rows[i]] = [draft.rows[i], draft.rows[i + 1]]; redraw(); } }, '↓'),
@@ -324,7 +327,8 @@ export async function viewTypeNew(main) {
 
   function paintPreview() {
     const w = Math.min(previewBox.clientWidth || 320, 480);
-    const t = { ...draft, rows: draft.rows.map((r) => ({ ...r, label: r.label || '' })) };
+    // まだマスタにない新しい項目の欄は、見本の値が欄ごとに入るよう仮の id を付けて描く
+    const t = { ...draft, rows: draft.rows.map((r, i) => ({ ...r, label: r.label || '', fieldId: r.fieldId || (r.kind === 'field' ? 'new-' + i : undefined) })) };
     paintBoardCanvas(preview, w, t, { ...SAMPLE, values: sampleValues(t) });
   }
 
@@ -332,7 +336,13 @@ export async function viewTypeNew(main) {
     const n = draft.name.trim();
     if (!n) { toast('タイプの名前を入力してください'); nameInput.focus(); return; }
     if (!draft.rows.length && !draft.memo) { toast('欄かメモ欄を 1 つ以上入れてください'); return; }
-    await store.addType({ name: n, aspect: draft.aspect, rows: draft.rows.map((r) => ({ ...r, label: r.label.trim() || '　' })), memo: draft.memo });
+    const rows = [];
+    for (const r of draft.rows) {
+      const row = { ...r, label: r.label.trim() || '　' };
+      if (row.kind === 'field' && !row.fieldId) row.fieldId = (await store.fieldByLabel(row.label)).id;
+      rows.push(row);
+    }
+    await store.addType({ name: n, aspect: draft.aspect, rows, memo: draft.memo });
     toast(`黒板タイプ「${n}」を追加しました`);
     location.hash = '#/types';
   }

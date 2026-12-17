@@ -5,7 +5,7 @@
 // 写真は端末内の db.js を直接使い、送信は uploader.js が行う。
 import * as db from './db.js';
 import { uid } from './ui.js';
-import { BUILTIN_FIELDS, BUILTIN_TYPES } from './board.js';
+import { BUILTIN_FIELDS, BUILTIN_TYPES, normalizeType, textRowFieldId } from './board.js';
 
 export const SHARED_STORES = ['projects', 'fields', 'values', 'types'];
 
@@ -69,7 +69,7 @@ export async function listOrphanProjects(counts) {
 }
 
 // ---------- マスタ（項目と値） ----------
-/** 初回起動時などに、標準の項目（工種・測点・施工内容）がなければ作る */
+/** 初回起動時などに、標準の項目（工種・測点・施工内容・工事場所）がなければ作る */
 export async function ensureBuiltinFields() {
   const existing = new Set((await db.getAll('fields')).map((f) => f.id));
   for (const [i, f] of BUILTIN_FIELDS.entries()) {
@@ -99,6 +99,37 @@ export async function addField(label) {
   const f = await db.put('fields', { id: uid(), label, builtin: false, order: 100, createdAt: t, updatedAt: t });
   changed();
   return f;
+}
+
+/** 同じ名前の項目があればそれを、なければ新しく作って返す（黒板タイプの追加で「新しい項目」の欄を作るとき） */
+export async function fieldByLabel(label) {
+  const live = (await db.getAll('fields')).filter(alive);
+  return live.find((f) => f.label === label && f.builtin) || live.find((f) => f.label === label) || addField(label);
+}
+
+/**
+ * 旧版で作った黒板タイプの自由項目（text の欄）を結び付けるマスタ項目がなければ作る。
+ * id・作成日時は名前とタイプから決めて updatedAt を 0 にするので、複数の端末が同時に作っても同じ記録になり、
+ * 同期で他の端末の内容（名前の変更や削除）を上書きしない。削除済み（tombstone）の項目は作り直さない
+ */
+export async function ensureRowFields() {
+  const [fields, types] = await Promise.all([db.getAll('fields'), db.getAll('types')]);
+  const have = new Set(fields.map((f) => f.id));
+  let added = 0;
+  for (const t of types.filter(alive)) {
+    const rows = t.rows || [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (r.kind !== 'text') continue;
+      const id = textRowFieldId(r.label);
+      if (have.has(id)) continue;
+      have.add(id);
+      added++;
+      await db.put('fields', { id, label: r.label, builtin: false, order: 100, createdAt: (t.createdAt || 0) + i, updatedAt: 0 });
+    }
+  }
+  if (added) changed();
+  return added;
 }
 
 export async function deleteField(id) {
@@ -134,10 +165,10 @@ export async function deleteValue(id) {
 }
 
 // ---------- 黒板タイプ ----------
-/** 標準タイプ（コード内の定義）＋追加したタイプ */
+/** 標準タイプ（コード内の定義）＋追加したタイプ。旧版の自由項目の欄はマスタ項目の欄に読み替えて返す */
 export async function listTypes() {
   const custom = (await db.getAll('types')).filter(alive).sort((a, b) => a.createdAt - b.createdAt);
-  return [...BUILTIN_TYPES, ...custom];
+  return [...BUILTIN_TYPES, ...custom.map(normalizeType)];
 }
 
 export async function addType(type) {
@@ -166,5 +197,8 @@ export async function exportShared() {
  * @returns 書き込んだ件数
  */
 export async function importShared(items) {
-  return db.putIfNewer(items);
+  const n = await db.putIfNewer(items);
+  // 古い版の端末が自由項目のある黒板タイプを作ったときは、その欄のマスタ項目を用意する
+  if (n && items.some(([s]) => s === 'types')) await ensureRowFields();
+  return n;
 }
