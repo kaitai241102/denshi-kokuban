@@ -25,12 +25,15 @@ export function canvasToBlob(canvas, quality = 0.92) {
   });
 }
 
-/** 黒板の描画に渡す内容 */
+/**
+ * 黒板の描画に渡す内容。
+ * board.showDate が false のときだけ撮影日を入れない（この設定ができる前の写真は持っていないので、今までどおり入れる）
+ */
 export function boardData(board, project, createdAt) {
   return {
     projectName: project ? project.name : '',
     contractor: project ? project.contractor : '',
-    date: fmtBoardDate(createdAt),
+    date: board.showDate === false ? '' : fmtBoardDate(createdAt),
     values: board.values || {},
     fontScale: board.fontScale || 1,
   };
@@ -40,7 +43,7 @@ export function boardData(board, project, createdAt) {
  * 合成画像を作る。
  * @param source  img / canvas / video
  * @param sw, sh  元写真の画素数
- * @param board   { typeId, values, fontScale, rect }
+ * @param board   { typeId, values, fontScale, showDate, rect }
  * @param opts    { types, project, createdAt, maxSide, quality }
  */
 export async function renderComposite(source, sw, sh, board, opts) {

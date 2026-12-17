@@ -137,6 +137,10 @@ input:focus, select:focus, textarea:focus { outline: 3px solid rgba(31, 122, 77,
 .input-row > input, .input-row > select, .manual-row > input { flex: 1; min-width: 0; }
 .manual-row { margin-top: 8px; }
 .font-row { display: flex; align-items: center; gap: 8px; }
+/* 撮影日を入れる: チェックボックスと文言を 1 行に並べ、行全体を押せるようにする */
+.check-row { display: flex; align-items: center; gap: 10px; min-height: var(--tap); font-weight: 600; cursor: pointer; }
+.check-row input[type=checkbox] { width: 24px; height: 24px; min-height: 0; margin: 0; flex: none; accent-color: var(--green); }
+.check-row .hint { font-weight: normal; }
 .font-row input[type=range] { flex: 1; min-height: var(--tap); accent-color: var(--green); }
 .font-pct { min-width: 3.5em; text-align: right; font-variant-numeric: tabular-nums; }
 

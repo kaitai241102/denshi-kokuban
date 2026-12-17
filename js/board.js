@@ -22,7 +22,7 @@ const [F_KOSHU, F_SOKUTEN, F_NAIYO, F_BASHO] = BUILTIN_FIELDS.map((f) => f.id);
  *           field の legacyKey は、マスタ項目に結び付ける前（text の欄だったころ）の記入値のキー。
  *           古い写真の記入値をそのまま読むために使う（rowValue）
  *   memo:   下の自由記述欄。'center'（中央揃え）/ 'left'（左上揃え）/ null（なし）
- *   下端には必ず施工業者名と日付を入れる
+ *   下端には施工業者名と撮影日を入れる（撮影日は写真ごとに入れないこともできる: board.showDate）
  */
 export const BUILTIN_TYPES = [
   {
@@ -167,7 +167,7 @@ function wrapLines(ctx, text, maxW) {
  * @param x0,y0 左上の位置（px）
  * @param W    黒板の幅（px）。高さは W / type.aspect
  * @param type 黒板タイプ
- * @param d    { projectName, contractor, date(文字列), values, fontScale }
+ * @param d    { projectName, contractor, date(文字列。空なら日付を描かない), values, fontScale }
  */
 export function drawBoard(ctx, x0, y0, W, type, d) {
   const H = W / type.aspect;

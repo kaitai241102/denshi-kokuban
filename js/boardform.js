@@ -1,4 +1,4 @@
-// 黒板の記入フォーム（黒板タイプ・各欄の値・文字サイズ）。撮影前の準備と、保存した写真の編集で共通に使う。
+// 黒板の記入フォーム（黒板タイプ・各欄の値・撮影日の有無・文字サイズ）。撮影前の準備と、保存した写真の編集で共通に使う。
 import { h, toast } from './ui.js';
 import { findType, valueKey, rowValue, MEMO_KEY } from './board.js';
 import * as store from './store.js';
@@ -8,7 +8,7 @@ export const FONT_MIN = 0.6;
 export const FONT_MAX = 1.6;
 
 /**
- * @param cfg  { typeId, values, fontScale } … 入力に合わせて書き換える
+ * @param cfg  { typeId, values, fontScale, showDate } … 入力に合わせて書き換える（showDate が false なら撮影日を入れない）
  * @param ctx  { types, fields, project, onChange }
  */
 export function boardForm(cfg, ctx) {
@@ -55,6 +55,14 @@ export function boardForm(cfg, ctx) {
           oninput: (e) => { cfg.values[MEMO_KEY] = e.target.value; changed(); },
         }, cfg.values[MEMO_KEY] || '')));
     }
+
+    root.append(h('label', { class: 'field check-row' },
+      h('input', {
+        type: 'checkbox', id: 'bf-date', checked: cfg.showDate !== false,
+        onchange: (e) => { cfg.showDate = e.target.checked; changed(); },
+      }),
+      h('span', null, '撮影日を入れる'),
+      h('span', { class: 'hint' }, '（黒板の右下）')));
 
     const pct = h('span', { class: 'font-pct' });
     const range = h('input', {

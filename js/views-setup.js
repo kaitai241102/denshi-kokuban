@@ -356,7 +356,7 @@ export async function viewTypeNew(main) {
       h('div', { class: 'field' }, h('span', { class: 'field-label' }, '欄を追加'),
         h('div', { class: 'input-row' }, addSel, h('button', { class: 'btn', id: 'row-add-btn', onclick: addRow }, '追加')), freeLabel),
       h('label', { class: 'field' }, h('span', { class: 'field-label' }, '下の自由記述欄'), memoSel),
-      h('p', { class: 'hint' }, '下の端には施工業者名と撮影日が自動で入ります。')),
+      h('p', { class: 'hint' }, '下の端には施工業者名と撮影日が入ります（撮影日は、撮影のときに入れるかどうかを選べます）。')),
     h('div', { class: 'card' }, h('h3', null, 'プレビュー'), previewBox),
     h('div', { class: 'btn-row sticky-actions' }, h('button', { class: 'btn btn-primary', id: 'type-save', onclick: save }, 'このタイプを保存')));
   redraw();

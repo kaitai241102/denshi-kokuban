@@ -16,6 +16,7 @@ export async function photoEditor(main, o) {
     typeId: o.board.typeId,
     values: { ...(o.board.values || {}) },
     fontScale: o.board.fontScale || 1,
+    showDate: o.board.showDate !== false, // 設定のない（前の版で撮った）写真は日付入り
   };
   const stage = h('div', { class: 'stage editor-stage' });
   const img = h('img', { src: image.url, alt: '写真', draggable: 'false' });
@@ -29,7 +30,7 @@ export async function photoEditor(main, o) {
     onclick: async () => {
       saveBtn.disabled = true;
       try {
-        await o.onSave({ typeId: cfg.typeId, values: cfg.values, fontScale: cfg.fontScale, rect: placer.getRect() }, image);
+        await o.onSave({ typeId: cfg.typeId, values: cfg.values, fontScale: cfg.fontScale, showDate: cfg.showDate, rect: placer.getRect() }, image);
       } finally {
         saveBtn.disabled = false;
       }

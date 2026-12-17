@@ -119,7 +119,8 @@ async function uploadPhoto(entry) {
       width: photo.width,
       height: photo.height,
       source: photo.source,
-      board: photo.board,
+      // 撮影日の設定のない（前の版で撮った）写真も、日付入りであることがわかるよう showDate を明記する
+      board: { ...photo.board, showDate: photo.board.showDate !== false },
       // 他の端末に同じ黒板タイプがなくても描けるよう、使った黒板タイプの定義も入れる
       type: { id: type.id, name: type.name, aspect: type.aspect, rows: type.rows, memo: type.memo },
       files: {

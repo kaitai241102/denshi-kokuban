@@ -10,13 +10,13 @@ import { savePhotoAndQueue } from './uploader.js';
 
 const KEY = 'dk-shoot';
 
-/** 撮影の設定（前回の内容を覚えておく） */
+/** 撮影の設定（前回の内容を覚えておく。撮影日を入れるかどうかも前回の選択を使い、初めては入れる） */
 function loadCfg() {
   try {
     const c = JSON.parse(localStorage.getItem(KEY) || '{}');
-    return { projectId: c.projectId || '', typeId: c.typeId || '', values: c.values || {}, fontScale: c.fontScale || 1 };
+    return { projectId: c.projectId || '', typeId: c.typeId || '', values: c.values || {}, fontScale: c.fontScale || 1, showDate: c.showDate !== false };
   } catch {
-    return { projectId: '', typeId: '', values: {}, fontScale: 1 };
+    return { projectId: '', typeId: '', values: {}, fontScale: 1, showDate: true };
   }
 }
 function saveCfg(cfg) {
@@ -196,7 +196,7 @@ export async function viewCamera(main) {
       c.getContext('2d').drawImage(video, 0, 0, vw, vh);
       const original = await canvasToBlob(c, 0.92);
       const createdAt = Date.now();
-      const board = { typeId: type.id, values: { ...cfg.values }, fontScale: cfg.fontScale, rect: placer.getRect() };
+      const board = { typeId: type.id, values: { ...cfg.values }, fontScale: cfg.fontScale, showDate: cfg.showDate, rect: placer.getRect() };
       const thumb = await makeThumb(c, vw, vh, board, types, project, createdAt);
       c.width = c.height = 1;
       const photo = { id: uid(), projectId: project.id, createdAt, updatedAt: createdAt, width: vw, height: vh, source: 'camera', board, thumb };
@@ -239,7 +239,7 @@ export async function viewNewFromFile(main) {
   const createdAt = Date.now();
   return photoEditor(main, {
     blob,
-    board: { typeId: cfg.typeId, values: cfg.values, fontScale: cfg.fontScale, rect: null },
+    board: { typeId: cfg.typeId, values: cfg.values, fontScale: cfg.fontScale, showDate: cfg.showDate, rect: null },
     project, types, fields, createdAt,
     heading: '黒板を配置して保存',
     saveLabel: 'この位置で保存',
@@ -249,7 +249,7 @@ export async function viewNewFromFile(main) {
       const photo = { id: uid(), projectId, createdAt, updatedAt: createdAt, width: image.w, height: image.h, source: 'file', board, thumb };
       // 元写真はカメラアプリが作ったファイルをそのまま保存する（再圧縮しないので画質が落ちない）
       await savePhotoAndQueue(photo, blob);
-      saveCfg({ ...cfg, typeId: board.typeId, values: board.values, fontScale: board.fontScale });
+      saveCfg({ ...cfg, typeId: board.typeId, values: board.values, fontScale: board.fontScale, showDate: board.showDate });
       pendingFile = null;
       toast(`保存しました（${project.name}）`);
       location.hash = '#/photo/' + photo.id;
