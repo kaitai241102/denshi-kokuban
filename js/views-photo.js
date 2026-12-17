@@ -22,7 +22,8 @@ export async function viewPhoto(main, id) {
   const [project, types, localOriginal] = await Promise.all([store.getProject(photo.projectId), store.listTypes(), db.getOriginal(id)]);
   // 他の端末で撮った写真は、本体（元写真）を SharePoint から取る。この端末の写真で元写真がないのは壊れた記録
   if (!localOriginal && !photo.remote) return notFound(main);
-  if (project) document.getElementById('page-title').textContent = project.name;
+  // 別の画面へ移った後（描画先が外れた後）は、次の画面の見出しを書き換えない
+  if (project && main.isConnected) document.getElementById('page-title').textContent = project.name;
   // SharePoint で変わっていないか確かめる（変わっていれば app.js が画面を作り直す）
   refreshPhoto(id);
 

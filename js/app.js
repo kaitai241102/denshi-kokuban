@@ -62,9 +62,12 @@ async function render() {
   document.title = `${route.title} - 電子黒板`;
   for (const a of document.querySelectorAll('.tabbar a')) a.classList.toggle('active', a.dataset.tab === route.tab);
 
-  const main = document.getElementById('view');
-  main.replaceChildren();
-  main.scrollTop = 0;
+  // 描画先は遷移ごとに新しい要素にする。view は async なので、描き終える前に次の遷移が来ると、
+  // 古い view が後から描画先に書き込む。差し替えておけば、その書き込みは画面から外した古い要素に入るだけで残らない
+  // （view は main.isConnected で、自分がまだ表示中の画面かを判断できる）
+  const old = document.getElementById('view');
+  const main = old.cloneNode(false);
+  old.replaceWith(main);
   window.scrollTo(0, 0);
   try {
     const c = await route.view(main, ...params);
