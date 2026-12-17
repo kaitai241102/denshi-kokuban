@@ -83,7 +83,8 @@ export async function viewPhoto(main, id) {
             location.hash = '#/project/' + photo.projectId;
           },
         }, '削除'))),
-    conflictCard,
+    // append は null を文字の「null」として入れるので、競合がないときは渡さない
+    ...(conflictCard ? [conflictCard] : []),
     h('div', { class: 'card' }, imgBox));
 
   // 書き出し用の合成画像は表示のときに作っておき、ボタンを押したらすぐ共有シートを開けるようにする
