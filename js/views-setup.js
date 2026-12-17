@@ -83,7 +83,8 @@ export async function viewProject(main, id) {
     main.append(h('div', { class: 'card' }, h('p', null, '工事が見つかりません。'), h('a', { class: 'btn', href: '#/projects' }, '工事一覧へ')));
     return;
   }
-  document.getElementById('page-title').textContent = project.name;
+  // 別の画面へ移った後（描画先が外れた後）は、次の画面の見出しを書き換えない
+  if (main.isConnected) document.getElementById('page-title').textContent = project.name;
   const photos = await db.photosOf(id);
   const queued = new Set(isConfigured() ? (await db.listOutbox()).map((q) => q.photoId) : []);
   const urls = [];

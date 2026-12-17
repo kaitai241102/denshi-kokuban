@@ -328,10 +328,23 @@ export async function viewCamera(main) {
     }
   });
 
+  const cleanup = () => {
+    stopped = true;
+    if (stream) stream.getTracks().forEach((t) => t.stop());
+    placer.destroy();
+    if (lastUrl) URL.revokeObjectURL(lastUrl);
+  };
+
   try {
+    // 準備の間に別の画面へ移っていたら（描画先が画面から外れていたら）、カメラを起動しない
+    if (!main.isConnected) {
+      cleanup();
+      return;
+    }
     stream = await openStream();
-    if (stopped) {
-      stream.getTracks().forEach((t) => t.stop());
+    // 起動を待つ間に別の画面へ移ったときは、後片付けがまだ app.js に渡っていないので、ここで止める
+    if (stopped || !main.isConnected) {
+      cleanup();
       return;
     }
     video.srcObject = stream;
@@ -348,12 +361,7 @@ export async function viewCamera(main) {
     msg.classList.remove('hidden');
   }
 
-  return () => {
-    stopped = true;
-    if (stream) stream.getTracks().forEach((t) => t.stop());
-    placer.destroy();
-    if (lastUrl) URL.revokeObjectURL(lastUrl);
-  };
+  return cleanup;
 }
 
 // ---------- 端末のカメラアプリで撮った写真・ファイルから選んだ写真に黒板を配置 ----------
