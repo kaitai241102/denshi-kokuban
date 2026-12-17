@@ -7,6 +7,7 @@ import { subscribe, setState } from './syncstate.js';
 import { viewSettings, applyConfig, setConfigChangedHandler } from './views-settings.js';
 import { initMasterSync, syncMaster, onRemoteChange, resetSyncCache } from './sync.js';
 import { processQueue, refreshPending, resetUploaderCache } from './uploader.js';
+import { refreshProject, refreshPhoto, onPhotosChanged, dropPhotosOfDeletedProjects, resetPhotoSyncCache } from './photosync.js';
 import { viewProjects, viewProject, viewMaster, viewTypes, viewTypeNew } from './views-setup.js';
 import { viewShoot, viewCamera, viewNewFromFile } from './views-shoot.js';
 import { viewPhoto, viewEdit } from './views-photo.js';
@@ -24,6 +25,14 @@ const routes = [
   { re: /^#\/types\/new$/, view: viewTypeNew, tab: 'types', title: '黒板タイプの追加' },
   { re: /^#\/settings$/, view: viewSettings, tab: '', title: '設定（SharePoint 連携）' },
 ];
+
+// 他の端末の変更を取りに行く間隔（画面を開いている間）
+const POLL_MS = 45_000;
+// ほかのアプリから戻ったとき・画面を開いたときに取りに行くが、直前に取ったばかりなら省く
+const KICK_GAP_RETURN = 5_000;
+const KICK_GAP_OPEN = 10_000;
+// 開いたときに取りに行く画面（撮影の準備・工事・マスタ・黒板タイプ）
+const SYNC_ON_OPEN = /^#\/(shoot|projects|project\/[^/]+|master|types)$/;
 
 let cleanup = null;
 let renderSeq = 0;
@@ -96,9 +105,10 @@ function mountSyncChip() {
   subscribe((s) => {
     chip.classList.toggle('hidden', !s.configured);
     const err = s.lastError || s.masterError || s.photoError;
-    chip.classList.toggle('warn', s.configured && (s.needLogin || !!err));
+    chip.classList.toggle('warn', s.configured && (s.needLogin || !!err || s.conflicts > 0));
     let text = '同期済み';
     if (s.needLogin) text = 'サインインしてください';
+    else if (s.conflicts) text = `要確認 ${s.conflicts}`;
     else if (s.masterBusy || s.photoBusy) text = '送信中…';
     else if (err) text = s.pending ? `送信エラー（未送信 ${s.pending}）` : '送信エラー';
     else if (s.pending) text = `未送信 ${s.pending}`;
@@ -111,6 +121,7 @@ function mountSyncChip() {
 async function startSharePoint() {
   resetSyncCache();
   resetUploaderCache();
+  resetPhotoSyncCache();
   setState({ configured: config.isConfigured() });
   if (!config.isConfigured()) return;
   await refreshPending();
@@ -119,18 +130,43 @@ async function startSharePoint() {
   syncAll();
 }
 
-/** 共有データの同期と、写真の送信待ちの再送（工事フォルダの item id を先にそろえるため、共有データが先） */
+/**
+ * 共有データの同期と、写真の送信待ちの再送（工事フォルダの item id を先にそろえるため、共有データが先）。
+ * そのあと、開いている工事・写真について、他の端末の写真の変化を取り込む
+ */
 async function syncAll() {
   if (!config.isConfigured()) return;
   await syncMaster();
   await processQueue();
+  await dropPhotosOfDeletedProjects().catch((e) => console.error(e));
+  await refreshShown();
+}
+
+/** 開いている工事フォルダ・写真について、他の端末の写真の変化を取り込む（変われば画面を作り直す） */
+function refreshShown() {
+  const m = location.hash.match(/^#\/(project|photo)\/([^/]+)$/);
+  if (!m) return Promise.resolve();
+  return m[1] === 'project' ? refreshProject(decodeURIComponent(m[2])) : refreshPhoto(decodeURIComponent(m[2]));
+}
+
+/** 入力中（文字が入った入力欄にいる）か、ダイアログが開いている */
+function busyOnScreen() {
+  const typing = document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && document.activeElement.value;
+  return !!typing || !!document.querySelector('#modal-root > *');
 }
 
 /** 他の端末の変更を受け取ったら、入力中でなければ今の画面を作り直す */
 function rerenderOnRemoteChange() {
   const safe = /^#\/(shoot|projects|project\/[^/]+|master|types)$/.test(location.hash);
-  const typing = document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && document.activeElement.value;
-  if (safe && !typing && !document.querySelector('#modal-root > *')) render();
+  if (safe && !busyOnScreen()) render();
+}
+
+/** 他の端末の写真を取り込んだら、その工事・写真を見ていて入力中でなければ画面を作り直す */
+function rerenderOnPhotosChanged({ projectId, ids }) {
+  const h = location.hash;
+  const m = h.match(/^#\/photo\/([^/]+)$/);
+  const shown = h === '#/projects' || h === '#/project/' + projectId || (m && ids.includes(decodeURIComponent(m[1])));
+  if (shown && !busyOnScreen()) render();
 }
 
 async function start() {
@@ -149,20 +185,25 @@ async function start() {
   setConfigChangedHandler(startSharePoint, syncAll);
   initMasterSync();
   onRemoteChange(rerenderOnRemoteChange);
+  onPhotosChanged(rerenderOnPhotosChanged);
   window.addEventListener('online', () => {
     setState({ online: true });
     syncAll();
   });
   window.addEventListener('offline', () => setState({ online: false }));
-  // 画面に戻ってきたとき・開いている間は 5 分ごとに、他の端末の変更を取りに行く
+  // 他の端末の変更を取りに行く: 開いている間は POLL_MS ごと、ほかのアプリから戻ったとき、撮影・準備の画面を開いたとき。
+  // 変わっていなければ 1 回の確認は Graph への要求 1 回（master.json の一覧）なので、数人が同時に使っても制限に当たらない
   let lastKick = Date.now();
-  const kick = () => {
-    if (document.visibilityState !== 'visible' || Date.now() - lastKick < 60_000) return;
+  const kick = (minGap) => {
+    if (document.visibilityState !== 'visible' || Date.now() - lastKick < minGap) return;
     lastKick = Date.now();
     syncAll();
   };
-  document.addEventListener('visibilitychange', kick);
-  setInterval(kick, 5 * 60_000);
+  document.addEventListener('visibilitychange', () => kick(KICK_GAP_RETURN));
+  setInterval(() => kick(POLL_MS - 5_000), POLL_MS);
+  window.addEventListener('hashchange', () => {
+    if (SYNC_ON_OPEN.test(location.hash)) kick(KICK_GAP_OPEN);
+  });
 
   // サインインから戻ってきたとき（#code=…）は、画面を出す前に MSAL に処理させる
   const sp = startSharePoint().catch((e) => {

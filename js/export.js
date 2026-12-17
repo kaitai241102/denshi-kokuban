@@ -1,6 +1,6 @@
 // 書き出し: iPad/iPhone では共有シート（「画像を保存」「"ファイル"に保存」など）、それ以外はダウンロード
 import { h, modal, toast, fmtStamp, safeName } from './ui.js';
-import * as db from './db.js';
+import { getOriginal } from './photosync.js';
 import { compositeOfPhoto, photoFileName } from './compose.js';
 import { makeZip } from './zip.js';
 
@@ -58,16 +58,28 @@ export function readyDialog(files, { title = '書き出しの準備ができま�
   });
 }
 
-/** 進み具合を表示しながら、工事の全写真の合成画像を作る */
+/**
+ * 進み具合を表示しながら、工事の全写真の合成画像を作る。
+ * 他の端末で撮った写真は SharePoint から本体を取る。取れなかった写真（電波なしなど）は含めず、files.skipped に数を入れる
+ */
 export async function buildComposites(project, photos, types, progress) {
   const files = [];
+  files.skipped = 0;
   const used = new Set();
   // 古い順に並べる（ファイル名の連番と撮影順をそろえる）
   const sorted = [...photos].sort((a, b) => a.createdAt - b.createdAt);
   for (const [i, p] of sorted.entries()) {
     progress && progress(i, sorted.length);
-    const orig = await db.getOriginal(p.id);
-    if (!orig) continue;
+    let orig = null;
+    try {
+      orig = await getOriginal(p);
+    } catch (e) {
+      console.warn('写真の本体を取れませんでした', p.id, e);
+    }
+    if (!orig) {
+      if (p.remote) files.skipped++;
+      continue;
+    }
     const blob = await compositeOfPhoto(p, orig, project, types);
     let name = photoFileName(p, project);
     // 同じ秒に撮った写真はファイル名が重なるので連番を付ける
@@ -82,7 +94,9 @@ export async function buildComposites(project, photos, types, progress) {
 export async function projectZipFile(project, photos, types, progress) {
   const items = await buildComposites(project, photos, types, progress);
   const zip = await makeZip(items);
-  return new File([zip], `${safeName(project.name)}_${fmtStamp(Date.now())}.zip`, { type: 'application/zip' });
+  const file = new File([zip], `${safeName(project.name)}_${fmtStamp(Date.now())}.zip`, { type: 'application/zip' });
+  file.skipped = items.skipped;
+  return file;
 }
 
 export function progressDialog(title) {
