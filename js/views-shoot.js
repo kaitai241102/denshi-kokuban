@@ -194,6 +194,47 @@ async function openStream() {
   throw last;
 }
 
+// これより小さい映像は、カメラの準備が済んでいない（起動直後に 2×2 などの仮の大きさを返す端末・ブラウザーがある）とみなす
+const MIN_VIDEO_SIDE = 64;
+
+/** 映像の大きさが確定し、今のフレームが描ける状態か */
+function videoReady(video) {
+  return video.readyState >= 2 && video.videoWidth >= MIN_VIDEO_SIDE && video.videoHeight >= MIN_VIDEO_SIDE;
+}
+
+/**
+ * 実際の大きさの映像の最初のフレームが描かれるまで待つ。play() が終わっただけでは、
+ * videoWidth・videoHeight が仮の値（2×2 など）のままだったり、まだフレームが無かったりする
+ */
+function waitVideoFrame(video, isStopped) {
+  return new Promise((resolve) => {
+    const check = () => {
+      if (isStopped()) return resolve(false);
+      if (videoReady(video)) {
+        // requestVideoFrameCallback があれば、そのフレームが実際に描かれるまで待つ。
+        // 映像が止まっていて呼ばれない場合に押せないままにならないよう、1 秒で readyState の判定に任せる
+        if (video.requestVideoFrameCallback) {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            if (videoReady(video)) resolve(true);
+            else next();
+          };
+          video.requestVideoFrameCallback(finish);
+          setTimeout(finish, 1000);
+        } else {
+          resolve(true);
+        }
+        return;
+      }
+      next();
+    };
+    const next = () => setTimeout(check, 50);
+    check();
+  });
+}
+
 function cameraErrorText(e) {
   if (e && e.name === 'NotAllowedError') return 'カメラの使用が許可されていません。設定でカメラを許可するか、「端末のカメラアプリで撮る」を使ってください。';
   if (e && e.name === 'NotFoundError') return 'カメラが見つかりません。「端末のカメラアプリで撮る」を使ってください。';
@@ -245,28 +286,15 @@ export async function viewCamera(main) {
   video.addEventListener('loadedmetadata', onResize);
   video.addEventListener('resize', onResize);
 
-  try {
-    stream = await openStream();
-    if (stopped) {
-      stream.getTracks().forEach((t) => t.stop());
+  // 映像の準備を待つ前に登録する（準備中に押された場合も「カメラの準備中です」と知らせる）
+  shutter.addEventListener('click', async () => {
+    // 準備前の映像（2×2・まだフレームが無いなど）は保存しない（準備中に押された場合や、ボタンを有効にした後に映像が切り替わった場合の守り）
+    if (!videoReady(video)) {
+      toast('カメラの準備中です。少し待ってからもう一度押してください');
       return;
     }
-    video.srcObject = stream;
-    await video.play().catch(() => {});
-    shutter.disabled = false;
-  } catch (e) {
-    console.warn(e);
-    msg.replaceChildren(h('p', null, cameraErrorText(e)),
-      h('div', { class: 'btn-col' },
-        h('button', { class: 'btn btn-primary', onclick: () => captureWithFileInput(project.id) }, '端末のカメラアプリで撮る'),
-        h('button', { class: 'btn', onclick: () => pickFromFiles(project.id) }, '🖼 ファイルから選ぶ')));
-    msg.classList.remove('hidden');
-  }
-
-  shutter.addEventListener('click', async () => {
     const vw = video.videoWidth;
     const vh = video.videoHeight;
-    if (!vw || !vh) return;
     shutter.disabled = true;
     flash.classList.remove('on');
     void flash.offsetWidth;
@@ -296,6 +324,26 @@ export async function viewCamera(main) {
       shutter.disabled = false;
     }
   });
+
+  try {
+    stream = await openStream();
+    if (stopped) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    video.srcObject = stream;
+    await video.play().catch(() => {});
+    // 実際の大きさの最初のフレームが描かれるまでは撮影ボタンを押せないままにする。
+    // ここでは待たない（映像が出ないまま画面を離れても、下の後片付けが登録されてカメラが止まるように）
+    waitVideoFrame(video, () => stopped).then((ok) => { if (ok) shutter.disabled = false; });
+  } catch (e) {
+    console.warn(e);
+    msg.replaceChildren(h('p', null, cameraErrorText(e)),
+      h('div', { class: 'btn-col' },
+        h('button', { class: 'btn btn-primary', onclick: () => captureWithFileInput(project.id) }, '端末のカメラアプリで撮る'),
+        h('button', { class: 'btn', onclick: () => pickFromFiles(project.id) }, '🖼 ファイルから選ぶ')));
+    msg.classList.remove('hidden');
+  }
 
   return () => {
     stopped = true;
