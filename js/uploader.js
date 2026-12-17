@@ -17,7 +17,7 @@ import { fmtStamp } from './ui.js';
 import { AuthRequiredError, OfflineError, GraphError, describeError } from './errors.js';
 
 export const ORIGINALS_DIR = '_元写真';
-const PHOTO_FORMAT = 'denshi-kokuban-photo';
+export const PHOTO_FORMAT = 'denshi-kokuban-photo';
 
 /** SharePoint に置く合成写真のファイル名: <工事名>_<撮影日時>.jpg */
 export function remoteFileName(photo, project) {
@@ -131,7 +131,8 @@ async function uploadPhoto(entry) {
     const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
     let item = up.jsonId ? await replaceOrNull(up.jsonId, blob) : null;
     if (!item) item = await inFolder(async (f) => graph.uploadNew(await originalsDir(f), `${id}.json`, blob, 'replace'));
-    await db.patchUpload(id, { jsonId: item.id, jsonRev: rev });
+    // eTag は、他の端末の写真の取り込み（photosync.js）で「自分が送った版か」を見分けるために覚える
+    await db.patchUpload(id, { jsonId: item.id, jsonRev: rev, jsonEtag: item.eTag });
   }
   return db.finishOutbox(id, entry.queuedAt);
 }

@@ -6,6 +6,7 @@ import { paintBoardCanvas, MEMO_KEY, valueKey } from './board.js';
 import { setShootProject } from './views-shoot.js';
 import { projectZipFile, buildComposites, progressDialog, readyDialog, canShareFiles } from './export.js';
 import { isConfigured } from './config.js';
+import { refreshProject } from './photosync.js';
 
 // ---------- 端末内保存の注意 ----------
 export function storageNotice() {
@@ -86,11 +87,32 @@ export async function viewProject(main, id) {
   const photos = await db.photosOf(id);
   const queued = new Set(isConfigured() ? (await db.listOutbox()).map((q) => q.photoId) : []);
   const urls = [];
+  const remoteCount = photos.filter((p) => p.remote).length;
+  // 他の端末で撮った写真を SharePoint に確かめに行く（増えた・変わったら app.js が画面を作り直す）
+  const remoteLine = isConfigured() && !project.deleted ? h('p', { class: 'hint', id: 'remote-status' }) : null;
+  const offlineText = '電波がないため、他の端末で撮った新しい写真は確かめられません（端末にある見本は見られます）。';
+  const checkRemote = () => {
+    if (!navigator.onLine) {
+      remoteLine.textContent = offlineText;
+      return;
+    }
+    remoteLine.textContent = 'SharePoint の写真を確かめています…';
+    refreshProject(id).then((n) => {
+      remoteLine.textContent = n >= 0 ? '' : !navigator.onLine ? offlineText : '他の端末で撮った写真を確かめられませんでした（右上の ☁ で状態を確認できます）。';
+    });
+  };
+  if (remoteLine) {
+    checkRemote();
+    // 電波が戻ったら確かめ直す
+    window.addEventListener('online', checkRemote);
+  }
 
   const head = h('div', { class: 'card' },
     project.deleted ? h('p', { class: 'notice-text' }, 'この工事は他の端末で削除されました。この端末に残っている写真は見る・書き出すことができます。') : null,
     h('div', { class: 'row-between' },
-      h('div', null, h('h2', { class: 'tight' }, '📁 ' + project.name), h('p', { class: 'hint' }, `施工業者: ${project.contractor || '（なし）'}　写真 ${photos.length} 枚`)),
+      h('div', null, h('h2', { class: 'tight' }, '📁 ' + project.name),
+        h('p', { class: 'hint' }, `施工業者: ${project.contractor || '（なし）'}　写真 ${photos.length} 枚`, remoteCount ? `（うち他の端末で撮った写真 ${remoteCount} 枚）` : ''),
+        remoteLine),
       h('a', { class: 'btn', href: '#/projects' }, '← 工事一覧')),
     h('div', { class: 'btn-row' },
       project.deleted ? null : h('button', { class: 'btn btn-primary', onclick: () => { setShootProject(id); location.hash = '#/shoot'; } }, 'この工事で撮影'),
@@ -98,13 +120,15 @@ export async function viewProject(main, id) {
       h('button', { class: 'btn', id: 'btn-share-all', disabled: !photos.length, onclick: shareAll }, '写真をまとめて共有'),
       h('button', { class: 'btn btn-danger', onclick: removeProject }, '工事を削除')));
 
+  const skippedNote = (n) => (n ? ` 他の端末で撮った写真のうち ${n} 枚は、SharePoint から本体を取れなかったため含めていません（電波のある所でやり直してください）。` : '');
+
   async function exportZip() {
     const types = await store.listTypes();
     const pd = progressDialog('zip を作っています');
     try {
       const file = await projectZipFile(project, photos, types, pd.update);
       pd.close();
-      readyDialog([file], { note: canShareFiles([file]) ? '「共有／保存」→「"ファイル"に保存」で zip を保存できます。' : undefined });
+      readyDialog([file], { note: [canShareFiles([file]) ? '「共有／保存」→「"ファイル"に保存」で zip を保存できます。' : '', skippedNote(file.skipped)].join(' ').trim() || undefined });
     } catch (e) {
       pd.close();
       console.error(e);
@@ -118,8 +142,12 @@ export async function viewProject(main, id) {
     try {
       const items = await buildComposites(project, photos, types, pd.update);
       pd.close();
+      if (!items.length) {
+        toast(skippedNote(items.skipped) || '書き出せる写真がありません', 5000);
+        return;
+      }
       const files = items.map((i) => new File([i.blob], i.name, { type: 'image/jpeg', lastModified: i.date }));
-      readyDialog(files, { note: canShareFiles(files) ? '共有シートの「画像を保存」で写真アプリにまとめて保存できます。' : '1 枚ずつダウンロードします。' });
+      readyDialog(files, { note: (canShareFiles(files) ? '共有シートの「画像を保存」で写真アプリにまとめて保存できます。' : '1 枚ずつダウンロードします。') + skippedNote(items.skipped) });
     } catch (e) {
       pd.close();
       console.error(e);
@@ -140,14 +168,25 @@ export async function viewProject(main, id) {
   const grid = h('div', { class: 'photo-grid' });
   if (!photos.length) grid.append(h('p', { class: 'empty' }, 'この工事の写真はまだありません。「この工事で撮影」から撮影してください。'));
   for (const p of photos) {
-    const url = URL.createObjectURL(p.thumb);
-    urls.push(url);
-    grid.append(h('a', { class: 'photo-cell', href: '#/photo/' + p.id, 'data-photo': p.id },
-      h('img', { src: url, alt: '写真 ' + fmtDateTime(p.createdAt), loading: 'lazy' }),
-      h('span', { class: 'photo-date' }, fmtDateTime(p.createdAt), p.updatedAt > p.createdAt + 1000 ? ' (編集済)' : '', queued.has(p.id) ? ' ☁未送信' : '')));
+    let pic;
+    if (p.thumb) {
+      const url = URL.createObjectURL(p.thumb);
+      urls.push(url);
+      pic = h('img', { src: url, alt: '写真 ' + fmtDateTime(p.createdAt), loading: 'lazy' });
+    } else {
+      // 他の端末の写真で、見本をまだ作れていない（SharePoint のサムネイルがまだない など）
+      pic = h('span', { class: 'photo-nothumb' }, '見本なし');
+    }
+    grid.append(h('a', { class: 'photo-cell' + (p.remote ? ' remote' : ''), href: '#/photo/' + p.id, 'data-photo': p.id },
+      pic,
+      h('span', { class: 'photo-date' }, fmtDateTime(p.createdAt), p.updatedAt > p.createdAt + 1000 ? ' (編集済)' : '', queued.has(p.id) ? ' ☁未送信' : '',
+        p.remote ? h('span', { class: 'photo-remote' }, ' 他の端末') : '')));
   }
   main.append(head, h('div', { class: 'card' }, grid));
-  return () => urls.forEach((u) => URL.revokeObjectURL(u));
+  return () => {
+    urls.forEach((u) => URL.revokeObjectURL(u));
+    window.removeEventListener('online', checkRemote);
+  };
 }
 
 // ---------- マスタ ----------

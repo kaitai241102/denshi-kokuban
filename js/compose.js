@@ -1,5 +1,5 @@
 // 元写真＋黒板の設定から合成画像を作る。保存しているのは元写真と設定だけなので、何度編集しても画質は落ちない。
-import { drawBoard, findType } from './board.js';
+import { drawBoard, findType, typesForPhoto } from './board.js';
 import { fmtBoardDate, fmtStamp, safeName } from './ui.js';
 
 // iOS Safari の canvas は約 1,670 万画素が上限。超える写真は合成時だけ縮小する
@@ -71,7 +71,7 @@ export async function compositeOfPhoto(photo, original, project, types) {
   const { img, url } = await loadImage(original);
   try {
     return await renderComposite(img, photo.width, photo.height, photo.board, {
-      types, project, createdAt: photo.createdAt,
+      types: typesForPhoto(types, photo), project, createdAt: photo.createdAt,
     });
   } finally {
     URL.revokeObjectURL(url);
@@ -80,6 +80,18 @@ export async function compositeOfPhoto(photo, original, project, types) {
 
 export function makeThumb(source, sw, sh, board, types, project, createdAt) {
   return renderComposite(source, sw, sh, board, { types, project, createdAt, maxSide: 480, quality: 0.8 });
+}
+
+/** 画像を長辺 maxSide 以内に縮める（黒板は描かない） */
+export async function scaleImage(source, sw, sh, maxSide, quality = 0.8) {
+  const scale = Math.min(1, maxSide / Math.max(sw, sh));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(sw * scale);
+  canvas.height = Math.round(sh * scale);
+  canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
+  const blob = await canvasToBlob(canvas, quality);
+  canvas.width = canvas.height = 1;
+  return blob;
 }
 
 /** 書き出しのファイル名: 工事名_撮影日時.jpg */

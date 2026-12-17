@@ -116,6 +116,16 @@ export function normalizeType(type) {
   };
 }
 
+/**
+ * 写真を描くときの黒板タイプの一覧。他の端末で撮った写真は、撮ったときの黒板タイプの定義（photo.typeDef。
+ * SharePoint の写真の設定 json に載っているもの）を持つので、この端末にそのタイプがなければ足す
+ */
+export function typesForPhoto(types, photo) {
+  const def = photo && photo.typeDef;
+  if (!def || !def.id || !Array.isArray(def.rows) || types.some((t) => t.id === def.id)) return types;
+  return [...types, normalizeType({ aspect: 4 / 3, memo: null, name: '（他の端末の黒板タイプ）', ...def, builtin: false })];
+}
+
 export function findType(types, id) {
   return types.find((t) => t.id === id) || types[0] || BUILTIN_TYPES[0];
 }

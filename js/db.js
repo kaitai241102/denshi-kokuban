@@ -4,6 +4,10 @@
 //   outbox  … 送信待ちの写真（photoId ごとに 1 件。queuedAt は最後に保存した時刻）
 //   uploads … 送信済みの SharePoint 上のファイルの item id（photoId ごと）。写真レコードと分けておき、
 //             編集の保存（写真レコードの上書き）で消えないようにする
+//             この端末で削除した写真は { photoId, deleted: true } を残し、他の端末の写真の取り込み（photosync.js）で
+//             SharePoint から取り直して復活させないようにする
+// 他の端末で撮った写真（photosync.js が SharePoint から取り込むもの）は photos に remote: true で入れ、
+// 元写真は originals に置かない（見本と黒板の設定だけ。本体は開くときに SharePoint から取る）
 const DB_NAME = 'denshi-kokuban';
 const DB_VERSION = 2;
 
@@ -115,12 +119,62 @@ export async function getOriginal(id) {
   return rec ? rec.blob : null;
 }
 
+/** 削除の印（同期で SharePoint から取り直さないため） */
+const deletedMark = (id) => ({ photoId: id, deleted: true, deletedAt: Date.now() });
+
 /** 写真を端末から消す（SharePoint に送った写真は消さない。送信待ちからは外す） */
 export async function deletePhoto(id) {
   const db = await openDB();
   const tx = db.transaction(['photos', 'originals', 'outbox', 'uploads'], 'readwrite');
-  for (const s of ['photos', 'originals', 'outbox', 'uploads']) tx.objectStore(s).delete(id);
+  for (const s of ['photos', 'originals', 'outbox']) tx.objectStore(s).delete(id);
+  tx.objectStore('uploads').put(deletedMark(id));
   await done(tx);
+}
+
+/**
+ * SharePoint から取り込んだ写真の記録を書く。取り込みの間にこの端末で編集・削除されていたら書かない
+ * （送信待ちにある・削除の印がある・updatedAt が読んだときと違う）。書いたら true
+ */
+export async function importPhoto(rec, expectedUpdatedAt) {
+  const db = await openDB();
+  const tx = db.transaction(['photos', 'outbox', 'uploads'], 'readwrite');
+  let ok = false;
+  // 3 つを読み終えてから判断する（トランザクションの中で await しない。古い Safari で切れるため）
+  readAll(tx, [['photos', rec.id], ['outbox', rec.id], ['uploads', rec.id]], ([cur, queued, up]) => {
+    if (queued || (up && up.deleted) || (cur ? cur.updatedAt : undefined) !== expectedUpdatedAt) return;
+    tx.objectStore('photos').put(rec);
+    ok = true;
+  });
+  await done(tx);
+  return ok;
+}
+
+/** 他の端末の写真（見本だけのもの）を一覧から外す。SharePoint で消された・工事が削除されたとき。削除の印は残さない */
+export async function dropRemotePhoto(id) {
+  const db = await openDB();
+  const tx = db.transaction(['photos', 'originals', 'outbox', 'uploads'], 'readwrite');
+  let dropped = false;
+  readAll(tx, [['photos', id], ['outbox', id], ['originals', id]], ([photo, queued, orig]) => {
+    if (!photo || !photo.remote || queued || orig) return;
+    tx.objectStore('photos').delete(id);
+    tx.objectStore('uploads').delete(id);
+    dropped = true;
+  });
+  await done(tx);
+  return dropped;
+}
+
+/** 同じトランザクションで複数のレコードを読み、すべて読めたら fn(結果の配列) を呼ぶ */
+function readAll(tx, keys, fn) {
+  const out = new Array(keys.length);
+  let left = keys.length;
+  keys.forEach(([store, key], i) => {
+    const req = tx.objectStore(store).get(key);
+    req.onsuccess = () => {
+      out[i] = req.result;
+      if (--left === 0) fn(out);
+    };
+  });
 }
 
 /** 工事の削除: 端末内の写真と元写真を消し、工事のレコードは同期のため tombstone（deleted: true）にする */
@@ -129,7 +183,8 @@ export async function deleteProject(id) {
   const db = await openDB();
   const tx = db.transaction(['projects', 'photos', 'originals', 'outbox', 'uploads'], 'readwrite');
   for (const p of photos) {
-    for (const s of ['photos', 'originals', 'outbox', 'uploads']) tx.objectStore(s).delete(p.id);
+    for (const s of ['photos', 'originals', 'outbox']) tx.objectStore(s).delete(p.id);
+    tx.objectStore('uploads').put(deletedMark(p.id));
   }
   const ps = tx.objectStore('projects');
   const req = ps.get(id);

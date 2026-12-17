@@ -7,6 +7,7 @@ import { subscribe, setState } from './syncstate.js';
 import { viewSettings, applyConfig, setConfigChangedHandler } from './views-settings.js';
 import { initMasterSync, syncMaster, onRemoteChange, resetSyncCache } from './sync.js';
 import { processQueue, refreshPending, resetUploaderCache } from './uploader.js';
+import { refreshProject, refreshPhoto, onPhotosChanged, dropPhotosOfDeletedProjects, resetPhotoSyncCache } from './photosync.js';
 import { viewProjects, viewProject, viewMaster, viewTypes, viewTypeNew } from './views-setup.js';
 import { viewShoot, viewCamera, viewNewFromFile } from './views-shoot.js';
 import { viewPhoto, viewEdit } from './views-photo.js';
@@ -119,6 +120,7 @@ function mountSyncChip() {
 async function startSharePoint() {
   resetSyncCache();
   resetUploaderCache();
+  resetPhotoSyncCache();
   setState({ configured: config.isConfigured() });
   if (!config.isConfigured()) return;
   await refreshPending();
@@ -127,18 +129,43 @@ async function startSharePoint() {
   syncAll();
 }
 
-/** 共有データの同期と、写真の送信待ちの再送（工事フォルダの item id を先にそろえるため、共有データが先） */
+/**
+ * 共有データの同期と、写真の送信待ちの再送（工事フォルダの item id を先にそろえるため、共有データが先）。
+ * そのあと、開いている工事・写真について、他の端末の写真の変化を取り込む
+ */
 async function syncAll() {
   if (!config.isConfigured()) return;
   await syncMaster();
   await processQueue();
+  await dropPhotosOfDeletedProjects().catch((e) => console.error(e));
+  await refreshShown();
+}
+
+/** 開いている工事フォルダ・写真について、他の端末の写真の変化を取り込む（変われば画面を作り直す） */
+function refreshShown() {
+  const m = location.hash.match(/^#\/(project|photo)\/([^/]+)$/);
+  if (!m) return Promise.resolve();
+  return m[1] === 'project' ? refreshProject(decodeURIComponent(m[2])) : refreshPhoto(decodeURIComponent(m[2]));
+}
+
+/** 入力中（文字が入った入力欄にいる）か、ダイアログが開いている */
+function busyOnScreen() {
+  const typing = document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && document.activeElement.value;
+  return !!typing || !!document.querySelector('#modal-root > *');
 }
 
 /** 他の端末の変更を受け取ったら、入力中でなければ今の画面を作り直す */
 function rerenderOnRemoteChange() {
   const safe = /^#\/(shoot|projects|project\/[^/]+|master|types)$/.test(location.hash);
-  const typing = document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && document.activeElement.value;
-  if (safe && !typing && !document.querySelector('#modal-root > *')) render();
+  if (safe && !busyOnScreen()) render();
+}
+
+/** 他の端末の写真を取り込んだら、その工事・写真を見ていて入力中でなければ画面を作り直す */
+function rerenderOnPhotosChanged({ projectId, ids }) {
+  const h = location.hash;
+  const m = h.match(/^#\/photo\/([^/]+)$/);
+  const shown = h === '#/projects' || h === '#/project/' + projectId || (m && ids.includes(decodeURIComponent(m[1])));
+  if (shown && !busyOnScreen()) render();
 }
 
 async function start() {
@@ -157,6 +184,7 @@ async function start() {
   setConfigChangedHandler(startSharePoint, syncAll);
   initMasterSync();
   onRemoteChange(rerenderOnRemoteChange);
+  onPhotosChanged(rerenderOnPhotosChanged);
   window.addEventListener('online', () => {
     setState({ online: true });
     syncAll();

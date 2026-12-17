@@ -95,6 +95,19 @@ export async function findChild(parentId, name) {
   return null;
 }
 
+/** フォルダの中のアイテムをすべて（ページをたどって） */
+export async function listChildren(parentId) {
+  const out = [];
+  let path = `${drive()}/items/${encodeURIComponent(parentId)}/children?$top=200`;
+  while (path) {
+    const j = await (await call('GET', path)).json();
+    out.push(...(j.value || []));
+    const next = j['@odata.nextLink'];
+    path = next ? next.replace(/^https:\/\/graph\.microsoft\.com\/v1\.0/, '') : null;
+  }
+  return out;
+}
+
 export async function getItem(id) {
   const res = await call('GET', `${drive()}/items/${encodeURIComponent(id)}`, { allow: [404] });
   return res.status === 404 ? null : res.json();
@@ -128,6 +141,44 @@ export async function downloadText(item) {
   }
   const res = await call('GET', `${drive()}/items/${encodeURIComponent(item.id)}/content`);
   return res.text();
+}
+
+/** ファイルの中身（Blob）。item はアイテムの情報（ダウンロード用の URL があればそれを使う） */
+export async function downloadBlob(item) {
+  const url = item['@microsoft.graph.downloadUrl'];
+  if (url) {
+    const res = await send(url, {});
+    if (!res.ok) throw await toError(res);
+    return res.blob();
+  }
+  const res = await call('GET', `${drive()}/items/${encodeURIComponent(item.id)}/content`);
+  return res.blob();
+}
+
+/**
+ * 画像ファイルの縮小画像（SharePoint が作るサムネイル）。長辺が size 以内のものを取る。
+ * 決まった大きさ（c<幅>x<高さ>）が使えないときは large（長辺 800 程度）を取る。作られていなければ null
+ */
+export async function thumbnailBlob(itemId, size = 400) {
+  const sel = `c${size}x${size}`;
+  const base = `${drive()}/items/${encodeURIComponent(itemId)}/thumbnails`;
+  let url = '';
+  const res = await call('GET', `${base}?select=${sel}`, { allow: [400, 404] });
+  if (res.ok) {
+    const j = await res.json();
+    const t = (j.value || [])[0];
+    url = t && t[sel] && t[sel].url;
+  }
+  if (!url) {
+    const r2 = await call('GET', `${base}/0/large`, { allow: [400, 404] });
+    if (!r2.ok) return null;
+    url = (await r2.json()).url;
+  }
+  if (!url) return null;
+  // サムネイルの URL も認証済みの一時 URL なので、トークンを付けずに取る
+  const img = await send(url, {});
+  if (!img.ok) throw await toError(img);
+  return img.blob();
 }
 
 /** アップロード セッションの URL へ分けて送る（この URL にはトークンを付けない） */
