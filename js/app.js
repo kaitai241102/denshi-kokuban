@@ -15,7 +15,7 @@ import { viewPhoto, viewEdit } from './views-photo.js';
 const routes = [
   { re: /^#\/shoot$/, view: viewShoot, tab: 'shoot', title: '撮影' },
   { re: /^#\/camera$/, view: viewCamera, tab: 'shoot', title: 'カメラ', full: true },
-  { re: /^#\/new$/, view: viewNewFromFile, tab: 'shoot', title: '黒板の配置', full: true },
+  { re: /^#\/new(?:\/(\d+))?$/, view: viewNewFromFile, tab: 'shoot', title: '黒板の配置', full: true },
   { re: /^#\/projects$/, view: viewProjects, tab: 'projects', title: '工事・写真' },
   { re: /^#\/project\/([^/]+)$/, view: viewProject, tab: 'projects', title: '工事フォルダ' },
   { re: /^#\/photo\/([^/]+)$/, view: viewPhoto, tab: 'projects', title: '写真' },

@@ -1,7 +1,7 @@
 // オフラインでも開けるようにするための service worker。
 // アプリのファイルを最初に全部キャッシュし、以後はキャッシュから返す（キャッシュ優先）。
 // アプリを更新したときは CACHE の版を上げること（上げないと端末は古いファイルを使い続ける）。
-const CACHE = 'denshi-kokuban-v7';
+const CACHE = 'denshi-kokuban-v8';
 
 // sw.js の場所を基準にした相対パス（GitHub Pages のサブパスでも動く）
 const ASSETS = [
@@ -18,6 +18,7 @@ const ASSETS = [
   './js/db.js',
   './js/editor.js',
   './js/errors.js',
+  './js/exif.js',
   './js/export.js',
   './js/graph.js',
   './js/photosync.js',

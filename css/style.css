@@ -218,11 +218,76 @@ input:focus, select:focus, textarea:focus { outline: 3px solid rgba(31, 122, 77,
 .row-item input { flex: 1; min-width: 0; }
 .row-kind { font-size: 12px; padding: 2px 6px; border-radius: 6px; background: #eef4f0; white-space: nowrap; }
 
-/* ---------- 撮影の準備 ---------- */
+/* ---------- 詰めた表示（黒板の記入・配置の画面: 撮影の準備・黒板の配置・黒板を編集） ----------
+   写真（またはプレビュー）と入力欄を同時に見せるため、文字・余白・部品を小さくし、欄の名前を左に並べる。
+   入力欄の文字は 16px のまま（16px 未満だと iOS が入力時に画面を拡大する）。押す部品は 36px 以上を保つ */
+.compact { --tap: 40px; font-size: 14px; line-height: 1.4; }
+.compact .card { padding: 10px 12px; border-radius: 12px; }
+.compact .hint { font-size: 12px; margin: 0 0 8px; }
+.compact .field { margin-bottom: 8px; }
+.compact .field:not(.check-row) { display: grid; grid-template-columns: 5.5em minmax(0, 1fr); align-items: center; column-gap: 8px; }
+.compact .field:not(.check-row) > * { grid-column: 2; min-width: 0; }
+.compact .field:not(.check-row) > .field-label { grid-column: 1; grid-row: 1 / span 2; align-self: start; margin: 0; padding-top: 10px; font-size: 12px; line-height: 1.3; overflow-wrap: anywhere; }
+.compact input[type=text], .compact select, .compact textarea { padding: 6px 10px; font-size: 16px; border-radius: 8px; }
+.compact select { padding-right: 30px; background-position: calc(100% - 17px) 50%, calc(100% - 11px) 50%; }
+.compact textarea { min-height: 64px; }
+.compact .fixed-value { padding: 9px 10px; border-radius: 8px; line-height: 1.3; overflow-wrap: anywhere; }
+.compact .manual-row { margin-top: 6px; gap: 6px; }
+.compact .btn { padding: 6px 12px; border-radius: 10px; font-size: 14px; }
+.compact .btn-small { min-height: 36px; padding: 4px 10px; font-size: 13px; }
+.compact .btn-icon { min-width: var(--tap); padding: 4px; }
+.compact .check-row { min-height: 44px; gap: 8px; } /* 行全体を押すチェックは 44px を保つ */
+.compact .check-row input[type=checkbox] { width: 22px; height: 22px; }
+.compact .font-row { gap: 6px; }
+.compact .font-row input[type=range] { min-width: 0; min-height: 36px; } /* 狭い列でも縮む（既定の幅のままだと % がはみ出す） */
+.compact .font-pct { min-width: 3em; }
+
+/* ---------- 撮影の準備 ----------
+   縦長の画面: プレビュー → 入力欄 → 撮影のボタン の順に並べ（js/views-shoot.js が組み替える）、プレビューを上に、ボタンを下に固定する。
+   横長の画面（js/views-shoot.js の WIDE_LAYOUT と同じ条件）: 左に入力欄、右にプレビューとボタンの列を固定する */
+.shoot-layout .shoot-form { margin-bottom: 8px; }
+.shoot-layout .shoot-preview-card {
+  position: sticky;
+  top: var(--sticky-top, 0px);
+  z-index: 5;
+  margin: -16px -16px 8px;
+  padding: 6px 16px;
+  border-width: 0 0 1px;
+  border-radius: 0;
+  background: var(--bg);
+}
+.shoot-layout .shoot-preview-card h3 { display: none; }
+.shoot-preview-card .board-preview { margin: 0 auto; }
+.shoot-actions {
+  position: sticky;
+  bottom: calc(var(--tabbar-h) + var(--safe-bottom));
+  z-index: 5;
+  display: flex;
+  gap: 6px;
+  margin: 0 -16px;
+  padding: 8px 16px;
+  background: rgba(238, 241, 238, .96);
+  border-top: 1px solid var(--border);
+}
+.shoot-actions .btn { flex: 1 1 0; min-width: 0; min-height: 44px; padding: 4px 6px; font-size: 13px; line-height: 1.25; white-space: normal; text-align: center; }
+.shoot-actions #open-camera { flex-grow: 1.4; font-size: 14px; }
+/* 狭い画面ではボタンの文言を短くする（「この黒板で」「（写真ライブラリ）」「端末の」を省く） */
+.shoot-actions .wide-only { display: none; }
+@media (min-width: 900px), (orientation: landscape) and (min-width: 600px) {
+  /* 1 行の grid にする（sticky の右の列は、行の高さ＝入力欄の高さの中で動く） */
+  .shoot-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+  .shoot-layout .shoot-form { margin: 0; }
+  .shoot-side { display: flex; flex-direction: column; gap: 8px; position: sticky; top: calc(var(--sticky-top, 0px) + 8px); }
+  .shoot-layout .shoot-preview-card { position: static; margin: 0; padding: 10px 12px; border-width: 1px; border-radius: 12px; background: var(--card); }
+  .shoot-layout .shoot-preview-card h3 { display: block; margin: 0 0 6px; font-size: 14px; }
+  .shoot-actions { position: static; margin: 0; padding: 0; background: none; border: 0; }
+}
+/* 広い画面（iPad の横など）では、ボタンを縦に並べて文言を省かない */
 @media (min-width: 900px) {
-  .shoot-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
-  .shoot-layout > .card { margin: 0; }
-  .shoot-side { position: sticky; top: 80px; }
+  .shoot-actions { flex-direction: column; }
+  .shoot-actions .btn { flex: none; min-height: var(--tap); }
+  .shoot-actions #open-camera { min-height: 52px; font-size: 16px; }
+  .shoot-actions .wide-only { display: inline; }
 }
 .empty-state { text-align: center; padding: 32px 16px; }
 
@@ -290,6 +355,8 @@ input:focus, select:focus, textarea:focus { outline: 3px solid rgba(31, 122, 77,
 }
 .cam-btn { background: rgba(255, 255, 255, .15); color: #fff; border-color: rgba(255, 255, 255, .3); }
 .cam-right { display: flex; align-items: center; gap: 10px; }
+/* 戻る・ファイルから選ぶ（縦に重ねて、撮影ボタンの横の幅を取りすぎない） */
+.cam-left { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
 .cam-last img { display: block; width: 56px; height: 56px; object-fit: cover; border-radius: 8px; border: 2px solid #fff; }
 .shutter {
   width: 76px;
@@ -329,21 +396,48 @@ input:focus, select:focus, textarea:focus { outline: 3px solid rgba(31, 122, 77,
   .cam-right { flex-direction: column-reverse; }
 }
 
-/* ---------- 編集画面 ---------- */
-.editor { position: fixed; inset: 0; display: flex; flex-direction: column; background: var(--bg); }
-.editor-stage { flex: 0 0 52%; min-height: 0; }
-.editor-panel {
+/* ---------- 黒板の配置・黒板を編集 ----------
+   縦長の画面: 上に写真、下に入力欄。写真の枠は写真の縦横比に合わせる（--ar は js/editor.js が入れる）。
+   横長の画面: 左に写真、右に入力欄。どちらも入力欄だけがスクロールし、写真と保存ボタンは動かない */
+.editor { position: fixed; inset: 0; display: flex; flex-direction: column; padding-top: var(--safe-top); background: #111; }
+.editor-stage {
+  flex: none;
+  /* 画面の 46%（背の高い画面では入力欄に 560px を残した残り）まで。32px は js/placer.js の写真の周りの余白（上下 16px ずつ） */
+  height: min(max(46vh, 100vh - 560px), calc((100vw - 32px) / var(--ar, 1.333) + 32px));
+  height: min(max(46dvh, 100dvh - 560px), calc((100vw - 32px) / var(--ar, 1.333) + 32px));
+}
+.editor-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #fff; }
+.editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px calc(var(--safe-right) + 12px) 6px calc(var(--safe-left) + 12px);
+  border-bottom: 1px solid var(--border);
+}
+.editor-head h2 { min-width: 0; font-size: 15px; line-height: 1.3; }
+.editor-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
-  padding: 14px calc(var(--safe-right) + 16px) calc(var(--safe-bottom) + 20px) calc(var(--safe-left) + 16px);
-  background: #fff;
+  overscroll-behavior: contain;
+  padding: 8px calc(var(--safe-right) + 12px) 8px calc(var(--safe-left) + 12px);
 }
-@media (orientation: landscape) and (min-width: 700px) {
-  .editor { flex-direction: row; }
-  .editor-stage { flex: 1 1 auto; }
-  .editor-panel { flex: 0 0 380px; padding-top: calc(var(--safe-top) + 14px); border-left: 1px solid var(--border); }
+.editor-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px calc(var(--safe-right) + 12px) calc(var(--safe-bottom) + 8px) calc(var(--safe-left) + 12px);
+  border-top: 1px solid var(--border);
+}
+.editor-foot .btn { flex: 1; max-width: 360px; }
+@media (orientation: landscape) and (min-width: 560px) {
+  .editor { flex-direction: row; padding: 0 0 0 var(--safe-left); }
+  .editor-stage { flex: 1 1 auto; height: auto; min-width: 0; }
+  .editor-panel { flex: 0 0 clamp(280px, 36vw, 380px); border-left: 1px solid var(--border); }
+  .editor-head { padding: calc(var(--safe-top) + 6px) calc(var(--safe-right) + 12px) 6px 12px; }
+  .editor-scroll { padding-left: 12px; }
+  .editor-foot { padding-left: 12px; }
 }
 
 /* ---------- ダイアログ・お知らせ ---------- */

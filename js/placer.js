@@ -6,6 +6,8 @@ import { h } from './ui.js';
 import { paintBoardCanvas } from './board.js';
 
 const clampNum = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+// 写真の周りの余白（px）。右下の丸の当たりの範囲（48px 角）のうち、写真の外側に 16px 分を残す
+const PAD = 16;
 
 export class BoardPlacer {
   /**
@@ -74,7 +76,9 @@ export class BoardPlacer {
     this.mh = size.h;
     const sw = this.stage.clientWidth;
     const sh = this.stage.clientHeight;
-    const sc = Math.min(sw / this.mw, sh / this.mh);
+    // 写真の周りに余白を残す: 黒板が写真の端にあっても、右下の丸（角に中心がある）が枠で切れず指で押せるように
+    const pad = Math.min(PAD, sw / 8, sh / 8);
+    const sc = Math.min((sw - 2 * pad) / this.mw, (sh - 2 * pad) / this.mh);
     this.fw = this.mw * sc;
     this.fh = this.mh * sc;
     Object.assign(this.frame.style, {
