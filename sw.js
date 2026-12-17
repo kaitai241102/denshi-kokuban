@@ -18,6 +18,7 @@ const ASSETS = [
   './js/db.js',
   './js/editor.js',
   './js/errors.js',
+  './js/exif.js',
   './js/export.js',
   './js/graph.js',
   './js/photosync.js',

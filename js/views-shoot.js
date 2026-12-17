@@ -7,6 +7,7 @@ import { boardForm } from './boardform.js';
 import { boardData, canvasToBlob, makeThumb, loadImage, MAX_PIXELS } from './compose.js';
 import { photoEditor } from './editor.js';
 import { savePhotoAndQueue } from './uploader.js';
+import { readExifDate } from './exif.js';
 
 const KEY = 'dk-shoot';
 // 撮影の準備を 2 列（左に入力欄、右にプレビュー）にする画面。css/style.css の同じ条件と合わせる
@@ -35,8 +36,10 @@ export function setShootProject(projectId) {
 // 複数枚を選んだときは 1 枚ずつ #/new/<番号> で配置して保存する。再読み込みで消えてよい一時的なもの
 let pendingFiles = null;
 
-function startPlacing(files, projectId) {
-  pendingFiles = { files, projectId, saved: [] };
+// fromLibrary: ファイルから選んだ写真（撮ってあった写真）。黒板の撮影日に写真の EXIF の撮影日時を使う。
+// 端末のカメラアプリで今撮った写真は、これまでどおり保存した日時にする
+function startPlacing(files, projectId, { fromLibrary = false } = {}) {
+  pendingFiles = { files, projectId, fromLibrary, saved: [] };
   location.hash = '#/new/0';
 }
 
@@ -62,7 +65,7 @@ export function pickFromFiles(projectId) {
   input.onchange = () => {
     const files = input.files ? [...input.files] : [];
     if (!files.length) return;
-    startPlacing(files, projectId);
+    startPlacing(files, projectId, { fromLibrary: true });
   };
   input.click();
 }
@@ -376,7 +379,7 @@ export async function viewNewFromFile(main, n) {
     location.replace('#/shoot');
     return;
   }
-  const { files, projectId } = pendingFiles;
+  const { files, projectId, fromLibrary } = pendingFiles;
   const file = files[index];
   const total = files.length;
   const of = total > 1 ? `（${index + 1} / ${total} 枚目）` : '';
@@ -398,7 +401,10 @@ export async function viewNewFromFile(main, n) {
   }
   // 前の写真で使った黒板の記入値を引き継ぐ（保存のたびに覚えている）
   const cfg = loadCfg();
-  const createdAt = Date.now();
+  // 撮影日時: ファイルから選んだ写真は、写真を撮った日時（EXIF）。記録がない・JPEG でないときは選んだ日時。
+  // 黒板の日付・写真一覧の並び・SharePoint のファイル名・書き出しは、どれもこの createdAt を使うので揃う
+  const taken = fromLibrary ? await readExifDate(file) : null;
+  const createdAt = taken ?? Date.now();
   return photoEditor(main, {
     blob,
     board: { typeId: cfg.typeId, values: cfg.values, fontScale: cfg.fontScale, showDate: cfg.showDate, rect: null },
