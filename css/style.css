@@ -290,6 +290,8 @@ input:focus, select:focus, textarea:focus { outline: 3px solid rgba(31, 122, 77,
 }
 .cam-btn { background: rgba(255, 255, 255, .15); color: #fff; border-color: rgba(255, 255, 255, .3); }
 .cam-right { display: flex; align-items: center; gap: 10px; }
+/* 戻る・ファイルから選ぶ（縦に重ねて、撮影ボタンの横の幅を取りすぎない） */
+.cam-left { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
 .cam-last img { display: block; width: 56px; height: 56px; object-fit: cover; border-radius: 8px; border: 2px solid #fff; }
 .shutter {
   width: 76px;

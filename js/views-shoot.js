@@ -4,7 +4,7 @@ import * as store from './store.js';
 import { findType, paintBoardCanvas } from './board.js';
 import { BoardPlacer } from './placer.js';
 import { boardForm } from './boardform.js';
-import { boardData, canvasToBlob, makeThumb } from './compose.js';
+import { boardData, canvasToBlob, makeThumb, loadImage, MAX_PIXELS } from './compose.js';
 import { photoEditor } from './editor.js';
 import { savePhotoAndQueue } from './uploader.js';
 
@@ -29,8 +29,14 @@ export function setShootProject(projectId) {
   saveCfg(cfg);
 }
 
-// 端末のカメラアプリで撮った写真（黒板の配置前）。再読み込みで消えてよい一時的なもの
-let pendingFile = null;
+// 黒板を配置する前の写真（端末のカメラアプリで撮ったもの、またはファイルから選んだもの）。
+// 複数枚を選んだときは 1 枚ずつ #/new/<番号> で配置して保存する。再読み込みで消えてよい一時的なもの
+let pendingFiles = null;
+
+function startPlacing(files, projectId) {
+  pendingFiles = { files, projectId, saved: [] };
+  location.hash = '#/new/0';
+}
 
 /** 端末のカメラアプリ（<input capture>）で撮る。getUserMedia が使えないときの代わり */
 export function captureWithFileInput(projectId) {
@@ -39,10 +45,52 @@ export function captureWithFileInput(projectId) {
   input.onchange = () => {
     const file = input.files && input.files[0];
     if (!file) return;
-    pendingFile = { blob: file, projectId };
-    location.hash = '#/new';
+    startPlacing([file], projectId);
   };
   input.click();
+}
+
+/**
+ * ファイル（iPhone・iPad では写真ライブラリやファイル App）から写真を選ぶ。複数枚を選べる。
+ * 選ぶのをやめたときは change が来ない（または空）ので、何もしない
+ */
+export function pickFromFiles(projectId) {
+  const input = document.getElementById('file-pick');
+  input.value = '';
+  input.onchange = () => {
+    const files = input.files ? [...input.files] : [];
+    if (!files.length) return;
+    startPlacing(files, projectId);
+  };
+  input.click();
+}
+
+const looksLikeImage = (f) => (f.type ? f.type.startsWith('image/') : /\.(jpe?g|png|gif|webp|bmp|heic|heif)$/i.test(f.name || ''));
+
+/**
+ * 選んだファイルを、元写真として保存できる形にする。
+ * JPEG はそのまま（再圧縮しないので画質が落ちない）。ほかの形式（PNG など）は JPEG にする
+ * （SharePoint へは _元写真/<id>.jpg で送るため。透明な部分は白にする）
+ */
+async function prepareOriginal(file) {
+  const image = await loadImage(file); // 読めない（画像でない・ブラウザーが対応しない形式）ときは例外
+  try {
+    if (file.type === 'image/jpeg') return file;
+    let scale = 1;
+    if (image.w * image.h > MAX_PIXELS) scale = Math.sqrt(MAX_PIXELS / (image.w * image.h));
+    const c = document.createElement('canvas');
+    c.width = Math.round(image.w * scale);
+    c.height = Math.round(image.h * scale);
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(image.img, 0, 0, c.width, c.height);
+    const blob = await canvasToBlob(c, 0.92);
+    c.width = c.height = 1;
+    return blob;
+  } finally {
+    URL.revokeObjectURL(image.url);
+  }
 }
 
 // ---------- 撮影の準備 ----------
@@ -86,6 +134,7 @@ export async function viewShoot(main) {
       previewBox,
       h('div', { class: 'btn-col' },
         h('button', { class: 'btn btn-primary btn-large', id: 'open-camera', onclick: () => { saveCfg(cfg); location.hash = '#/camera'; } }, '📷 この黒板で撮影する'),
+        h('button', { class: 'btn', id: 'pick-file', onclick: () => { saveCfg(cfg); pickFromFiles(cfg.projectId); } }, '🖼 ファイルから選ぶ（写真ライブラリ）'),
         h('button', { class: 'btn', id: 'use-file', onclick: () => { saveCfg(cfg); captureWithFileInput(cfg.projectId); } }, '端末のカメラアプリで撮る（撮影後に黒板を配置）')))));
   paint();
   const ro = new ResizeObserver(paint);
@@ -149,7 +198,9 @@ export async function viewCamera(main) {
   let lastUrl = null;
 
   const bar = h('div', { class: 'cam-bar' },
-    h('button', { class: 'btn cam-btn', onclick: () => { location.hash = '#/shoot'; } }, '← 戻る'),
+    h('div', { class: 'cam-left' },
+      h('button', { class: 'btn cam-btn btn-small', onclick: () => { location.hash = '#/shoot'; } }, '← 戻る'),
+      h('button', { class: 'btn cam-btn btn-small', id: 'cam-pick-file', onclick: () => pickFromFiles(project.id) }, '🖼 ファイル')),
     shutter,
     h('div', { class: 'cam-right' },
       lastLink,
@@ -177,7 +228,9 @@ export async function viewCamera(main) {
   } catch (e) {
     console.warn(e);
     msg.replaceChildren(h('p', null, cameraErrorText(e)),
-      h('button', { class: 'btn btn-primary', onclick: () => captureWithFileInput(project.id) }, '端末のカメラアプリで撮る'));
+      h('div', { class: 'btn-col' },
+        h('button', { class: 'btn btn-primary', onclick: () => captureWithFileInput(project.id) }, '端末のカメラアプリで撮る'),
+        h('button', { class: 'btn', onclick: () => pickFromFiles(project.id) }, '🖼 ファイルから選ぶ')));
     msg.classList.remove('hidden');
   }
 
@@ -223,36 +276,72 @@ export async function viewCamera(main) {
   };
 }
 
-// ---------- 端末のカメラアプリで撮った写真に黒板を配置 ----------
-export async function viewNewFromFile(main) {
-  if (!pendingFile) {
+// ---------- 端末のカメラアプリで撮った写真・ファイルから選んだ写真に黒板を配置 ----------
+
+/** 選んだ写真を全部片付けた（または取りやめた）ときの行き先: 1 枚ならその写真、2 枚以上なら工事フォルダ */
+function finishPlacing() {
+  const { saved, projectId } = pendingFiles;
+  pendingFiles = null;
+  if (saved.length === 1) location.replace('#/photo/' + saved[0]);
+  else if (saved.length > 1) location.replace('#/project/' + projectId);
+  else location.replace('#/shoot');
+}
+
+function nextFile(index) {
+  if (index + 1 < pendingFiles.files.length) location.replace('#/new/' + (index + 1));
+  else finishPlacing();
+}
+
+export async function viewNewFromFile(main, n) {
+  const index = Number(n) || 0;
+  if (!pendingFiles || !pendingFiles.files[index]) {
+    pendingFiles = null;
     location.replace('#/shoot');
     return;
   }
-  const { blob, projectId } = pendingFile;
-  const cfg = loadCfg();
+  const { files, projectId } = pendingFiles;
+  const file = files[index];
+  const total = files.length;
+  const of = total > 1 ? `（${index + 1} / ${total} 枚目）` : '';
   const [project, types, fields] = await Promise.all([store.getProject(projectId), store.listTypes(), store.listFields()]);
   if (!project) {
+    pendingFiles = null;
     location.replace('#/shoot');
     return;
   }
+  let blob;
+  try {
+    if (!looksLikeImage(file)) throw new Error('画像ではありません');
+    blob = await prepareOriginal(file);
+  } catch (e) {
+    console.warn(e);
+    toast(`「${file.name || 'ファイル'}」は写真として読み込めないため、飛ばしました${of}`, 5000);
+    nextFile(index);
+    return;
+  }
+  // 前の写真で使った黒板の記入値を引き継ぐ（保存のたびに覚えている）
+  const cfg = loadCfg();
   const createdAt = Date.now();
   return photoEditor(main, {
     blob,
     board: { typeId: cfg.typeId, values: cfg.values, fontScale: cfg.fontScale, showDate: cfg.showDate, rect: null },
     project, types, fields, createdAt,
-    heading: '黒板を配置して保存',
-    saveLabel: 'この位置で保存',
-    onCancel: () => { pendingFile = null; location.hash = '#/shoot'; },
+    heading: '黒板を配置して保存' + of,
+    saveLabel: total > 1 && index + 1 < total ? '保存して次の写真へ' : 'この位置で保存',
+    onCancel: () => {
+      const done = pendingFiles.saved.length;
+      if (done && index + 1 < total) toast(`${done} 枚を保存しました。残りの写真は取りやめました`, 4000);
+      finishPlacing();
+    },
     onSave: async (board, image) => {
       const thumb = await makeThumb(image.img, image.w, image.h, board, types, project, createdAt);
       const photo = { id: uid(), projectId, createdAt, updatedAt: createdAt, width: image.w, height: image.h, source: 'file', board, thumb };
-      // 元写真はカメラアプリが作ったファイルをそのまま保存する（再圧縮しないので画質が落ちない）
+      // 元写真は JPEG ならカメラアプリ・写真ライブラリのファイルをそのまま保存する（再圧縮しないので画質が落ちない）
       await savePhotoAndQueue(photo, blob);
       saveCfg({ ...cfg, typeId: board.typeId, values: board.values, fontScale: board.fontScale, showDate: board.showDate });
-      pendingFile = null;
-      toast(`保存しました（${project.name}）`);
-      location.hash = '#/photo/' + photo.id;
+      pendingFiles.saved.push(photo.id);
+      toast(`保存しました（${project.name}）${of}`);
+      nextFile(index);
     },
   });
 }

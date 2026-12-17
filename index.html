@@ -33,6 +33,8 @@
     <a href="#/types" data-tab="types"><span class="tab-icon" aria-hidden="true">▦</span>黒板タイプ</a>
   </nav>
   <input type="file" id="file-capture" accept="image/*" capture="environment" hidden>
+  <!-- capture を付けないので、iPhone・iPad では写真ライブラリやファイル App から選べる -->
+  <input type="file" id="file-pick" accept="image/*" multiple hidden>
   <div id="modal-root"></div>
   <div id="toast" role="status" aria-live="polite"></div>
   <noscript>このアプリを使うには JavaScript を有効にしてください。</noscript>
