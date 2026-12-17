@@ -10,6 +10,7 @@ const state = {
   masterBusy: false, // 共有データを同期中
   photoBusy: false, // 写真を送信中
   pending: 0, // 未送信の写真の件数
+  conflicts: 0, // 他の端末が先に保存していたため送らずに止めた写真の件数（未送信の件数に含む）
   masterDirty: false, // 共有データ（工事・マスタ・黒板タイプ）に未送信の変更がある
   lastSync: Number(localStorage.getItem(LAST_SYNC_KEY)) || 0,
   lastError: '', // サインインまわりのエラー

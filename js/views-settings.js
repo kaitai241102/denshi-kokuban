@@ -53,6 +53,10 @@ function statusCard() {
       h('br'),
       '最後に同期: ' + (s.lastSync ? fmtDateTime(s.lastSync) : 'まだ同期していません'),
       !s.online ? '（オフライン）' : ''));
+    if (s.conflicts) {
+      rows.push(h('p', { class: 'error', id: 'sp-conflicts' },
+        `他の端末で先に変更されたため、SharePoint に保存していない写真が ${s.conflicts} 枚あります。写真を開いて内容を確かめ、「読み直す」を押してください。`));
+    }
     for (const [k, cls] of [['lastError', 'error'], ['masterError', 'error'], ['photoError', 'error'], ['warning', 'notice-text']]) {
       if (s[k]) rows.push(h('p', { class: cls, id: 'sp-' + k }, s[k]));
     }

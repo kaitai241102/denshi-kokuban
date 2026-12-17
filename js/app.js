@@ -105,9 +105,10 @@ function mountSyncChip() {
   subscribe((s) => {
     chip.classList.toggle('hidden', !s.configured);
     const err = s.lastError || s.masterError || s.photoError;
-    chip.classList.toggle('warn', s.configured && (s.needLogin || !!err));
+    chip.classList.toggle('warn', s.configured && (s.needLogin || !!err || s.conflicts > 0));
     let text = '同期済み';
     if (s.needLogin) text = 'サインインしてください';
+    else if (s.conflicts) text = `要確認 ${s.conflicts}`;
     else if (s.masterBusy || s.photoBusy) text = '送信中…';
     else if (err) text = s.pending ? `送信エラー（未送信 ${s.pending}）` : '送信エラー';
     else if (s.pending) text = `未送信 ${s.pending}`;

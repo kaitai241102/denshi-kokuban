@@ -2,6 +2,8 @@
 // 工事・マスタ・黒板タイプは画面から直接ここを呼ばず、store.js（共有データ層）を通す。
 // 版 2 で SharePoint 連携用のストアを追加した:
 //   outbox  … 送信待ちの写真（photoId ごとに 1 件。queuedAt は最後に保存した時刻）
+//             baseEtag … 編集を始めたときの SharePoint の json の版。送るときに If-Match に使い、
+//                        その後に他の端末が保存していたら（412）止めて conflict: true にする（同時編集の検出）
 //   uploads … 送信済みの SharePoint 上のファイルの item id（photoId ごと）。写真レコードと分けておき、
 //             編集の保存（写真レコードの上書き）で消えないようにする
 //             この端末で削除した写真は { photoId, deleted: true } を残し、他の端末の写真の取り込み（photosync.js）で
@@ -99,9 +101,11 @@ export async function countPhotos() {
 
 /**
  * 写真の記録（設定・サムネイル）と元写真を 1 つのトランザクションで保存する。original を省くと元写真は触らない。
- * queue が true なら、同じトランザクションで送信待ちにも入れる（保存できたのに送信待ちに入らない、をなくす）
+ * queue が true なら、同じトランザクションで送信待ちにも入れる（保存できたのに送信待ちに入らない、をなくす）。
+ * baseEtag は編集を始めたときの SharePoint の版。まだ送っていない前の編集が送信待ちにあれば、その版を引き継ぐ
+ * （この端末の変更が積み重なっているだけなので、最初の編集の版と比べる）
  */
-export async function savePhoto(photo, original, { queue = false } = {}) {
+export async function savePhoto(photo, original, { queue = false, baseEtag } = {}) {
   const db = await openDB();
   const stores = ['photos'];
   if (original) stores.push('originals');
@@ -109,7 +113,14 @@ export async function savePhoto(photo, original, { queue = false } = {}) {
   const tx = db.transaction(stores, 'readwrite');
   tx.objectStore('photos').put(photo);
   if (original) tx.objectStore('originals').put({ id: photo.id, blob: original });
-  if (queue) tx.objectStore('outbox').put({ photoId: photo.id, queuedAt: Date.now(), tries: 0, error: '' });
+  if (queue) {
+    const os = tx.objectStore('outbox');
+    const req = os.get(photo.id);
+    req.onsuccess = () => {
+      const base = req.result ? req.result.baseEtag : baseEtag;
+      os.put({ photoId: photo.id, queuedAt: Date.now(), tries: 0, error: '', ...(base ? { baseEtag: base } : {}) });
+    };
+  }
   await done(tx);
   return photo;
 }
@@ -228,18 +239,16 @@ export async function putIfNewer(items) {
 }
 
 // ---------- 送信待ち（outbox） ----------
-export async function countOutbox() {
-  const db = await openDB();
-  return wrap(db.transaction('outbox').objectStore('outbox').count());
-}
-
 /** 送信待ちの写真を、待っている順に */
 export async function listOutbox() {
   return (await getAll('outbox')).sort((a, b) => a.queuedAt - b.queuedAt);
 }
 
-/** 送り終えた写真を送信待ちから外す。送信中に保存し直された（queuedAt が変わった）ときは外さない */
-export async function finishOutbox(photoId, queuedAt) {
+/**
+ * 送り終えた写真を送信待ちから外す。送信中に保存し直された（queuedAt が変わった）ときは外さない。
+ * そのときは、今送った版（newEtag）を次の送信の比べる版にする（自分の送信で版が変わったのを競合と見なさないため）
+ */
+export async function finishOutbox(photoId, queuedAt, newEtag) {
   const db = await openDB();
   const tx = db.transaction('outbox', 'readwrite');
   const os = tx.objectStore('outbox');
@@ -249,10 +258,52 @@ export async function finishOutbox(photoId, queuedAt) {
     if (req.result && req.result.queuedAt === queuedAt) {
       os.delete(photoId);
       removed = true;
+    } else if (req.result && newEtag && !req.result.conflict) {
+      os.put({ ...req.result, baseEtag: newEtag });
     }
   };
   await done(tx);
   return removed;
+}
+
+/** 他の端末が先に保存していた（412）ので送らずに止める。この端末の変更は消さない（queuedAt が同じときだけ） */
+export async function markConflict(photoId, queuedAt) {
+  const db = await openDB();
+  const tx = db.transaction('outbox', 'readwrite');
+  const os = tx.objectStore('outbox');
+  const req = os.get(photoId);
+  req.onsuccess = () => {
+    if (req.result && req.result.queuedAt === queuedAt) {
+      os.put({ ...req.result, conflict: true, error: '他の端末で変更されました（読み直してください）' });
+    }
+  };
+  await done(tx);
+}
+
+/**
+ * SharePoint の内容で写真の記録を置き換える（「読み直す」）。送信待ち（この端末の変更）を外し、
+ * 他の端末の写真なら編集のために置いた元写真も消す（端末には見本だけを置く）
+ */
+export async function replaceWithRemote(rec, { dropOriginal = false } = {}) {
+  const db = await openDB();
+  const tx = db.transaction(['photos', 'outbox', 'originals', 'uploads'], 'readwrite');
+  readAll(tx, [['uploads', rec.id]], ([up]) => {
+    if (up && up.deleted) return; // 読み直しの間に削除された
+    tx.objectStore('photos').put(rec);
+    tx.objectStore('outbox').delete(rec.id);
+    if (dropOriginal) tx.objectStore('originals').delete(rec.id);
+  });
+  await done(tx);
+}
+
+/** 他の端末の写真の元写真（編集のために置いたもの）を、送り終えたら消す。送信待ちに戻っていれば消さない */
+export async function dropOriginalIfIdle(id) {
+  const db = await openDB();
+  const tx = db.transaction(['photos', 'outbox', 'originals'], 'readwrite');
+  readAll(tx, [['photos', id], ['outbox', id]], ([photo, queued]) => {
+    if (photo && photo.remote && !queued) tx.objectStore('originals').delete(id);
+  });
+  await done(tx);
 }
 
 /** 送信に失敗したことを記録する（queuedAt は変えない） */

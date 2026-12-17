@@ -14,7 +14,7 @@ import * as graph from './graph.js';
 import { isConfigured } from './config.js';
 import { typesForPhoto } from './board.js';
 import { loadImage, makeThumb, renderComposite, scaleImage } from './compose.js';
-import { ORIGINALS_DIR, PHOTO_FORMAT } from './uploader.js';
+import { ORIGINALS_DIR, PHOTO_FORMAT, refreshPending } from './uploader.js';
 import { AuthRequiredError, OfflineError } from './errors.js';
 
 export const THUMB_SIZE = 400;
@@ -106,10 +106,17 @@ async function listProject(projectId) {
     const id = it.name.replace(/\.json$/i, '');
     const up = ups.get(id);
     if ((up && up.deleted) || queued.has(id)) continue;
+    const orig = byName.get(`${id}.jpg`.toLowerCase()) || null;
     // 前回と同じ版なら中身は取らない（見本をまだ作れていない写真は、作り直すため取り直す）
     const same = up && up.jsonEtag && up.jsonEtag === it.eTag;
-    if (same && (up.skip || (local.has(id) && local.get(id).thumb))) continue;
-    const orig = byName.get(`${id}.jpg`.toLowerCase()) || null;
+    if (same && (up.skip || (local.has(id) && local.get(id).thumb))) {
+      // 元写真だけが後から消された・置かれたときは、印だけ直す（編集できるかどうかが変わる）
+      if (!up.skip && !!up.broken !== !orig) {
+        await db.patchUpload(id, { broken: !orig, ...(orig ? { originalId: orig.id } : {}) });
+        changed.push(id);
+      }
+      continue;
+    }
     if (await importOne(project, it, { originalItem: orig, broken: !orig }, local.get(id))) changed.push(id);
   }
   // SharePoint で消された他の端末の写真（見本だけのもの）は一覧から外す
@@ -120,26 +127,19 @@ async function listProject(projectId) {
   return changed.length;
 }
 
-/**
- * 写真 1 枚の設定 json を取り込む。変えたら true
- * @param it     json のアイテム（id・eTag・ダウンロード用の URL）
- * @param where  { originalItem: 元写真のアイテム（一覧で見つかったもの）, broken: 元写真がない }
- */
-async function importOne(project, it, where, cur) {
-  const id = it.name.replace(/\.json$/i, '');
-  let doc;
+/** json の中身を読む。読めない・形式が違うときは null（電波なし・サインイン切れは例外のまま） */
+async function readDoc(it, id) {
   try {
-    doc = JSON.parse(await graph.downloadText(it));
+    const doc = JSON.parse(await graph.downloadText(it));
+    return validDoc(doc, id) ? doc : null;
   } catch (e) {
     if (e instanceof OfflineError || e instanceof AuthRequiredError) throw e;
-    doc = null;
+    return null;
   }
-  if (!validDoc(doc, id)) {
-    // 読めない json は、変わるまで取り直さない
-    console.warn('写真の設定を読めませんでした', it.name);
-    await db.patchUpload(id, { jsonId: it.id, jsonEtag: it.eTag, skip: true });
-    return false;
-  }
+}
+
+/** json の中身から、写真の記録と uploads に書く内容を作る */
+function fromDoc(project, it, doc, where, cur) {
   const files = doc.files || {};
   const updatedAt = Number.isFinite(doc.updatedAt) ? doc.updatedAt : doc.createdAt;
   const upPatch = {
@@ -153,16 +153,9 @@ async function importOne(project, it, where, cur) {
     compositeRev: updatedAt, jsonRev: updatedAt,
   };
   for (const k of Object.keys(upPatch)) if (upPatch[k] === undefined) delete upPatch[k];
-  // この端末の記録と同じ内容（自分で送った版など）なら、版だけ覚える。
-  // 違えば SharePoint の内容を採る（端末の時計のずれに左右されないよう、updatedAt の大小では決めない。
-  // この端末の未送信の変更は、送信待ちにある写真を取り込まないことで守る）
-  if (cur && cur.thumb && cur.updatedAt === updatedAt && sameBoard(cur.board, doc.board)) {
-    await db.patchUpload(id, { jsonId: it.id, jsonEtag: it.eTag, skip: false, broken: !!where.broken });
-    return false;
-  }
   const rec = {
     ...(cur || {}),
-    id,
+    id: doc.photoId,
     projectId: project.id,
     createdAt: doc.createdAt,
     updatedAt,
@@ -173,12 +166,60 @@ async function importOne(project, it, where, cur) {
     typeDef: doc.type || null,
     remote: cur ? !!cur.remote : true,
   };
+  return { rec, upPatch };
+}
+
+/**
+ * 写真 1 枚の設定 json を取り込む。変えたら true
+ * @param it     json のアイテム（id・eTag・ダウンロード用の URL）
+ * @param where  { originalItem: 元写真のアイテム（一覧で見つかったもの）, broken: 元写真がない }
+ */
+async function importOne(project, it, where, cur) {
+  const id = it.name.replace(/\.json$/i, '');
+  const doc = await readDoc(it, id);
+  if (!doc) {
+    // 読めない json は、変わるまで取り直さない
+    console.warn('写真の設定を読めませんでした', it.name);
+    await db.patchUpload(id, { jsonId: it.id, jsonEtag: it.eTag, skip: true });
+    return false;
+  }
+  const { rec, upPatch } = fromDoc(project, it, doc, where, cur);
+  // この端末の記録と同じ内容（自分で送った版など）なら、版だけ覚える。
+  // 違えば SharePoint の内容を採る（端末の時計のずれに左右されないよう、updatedAt の大小では決めない。
+  // この端末の未送信の変更は、送信待ちにある写真を取り込まないことで守る）
+  const same = cur && cur.updatedAt === rec.updatedAt && sameBoard(cur.board, doc.board);
+  if (same && cur.thumb) {
+    await db.patchUpload(id, { jsonId: it.id, jsonEtag: it.eTag, skip: false, broken: !!where.broken });
+    return false;
+  }
   rec.thumb = await makeRemoteThumb(rec, project, upPatch, cur);
   // 見本をまた作れなかっただけで中身が同じなら、書かない（画面を作り直さない）
-  if (!rec.thumb && cur && cur.updatedAt === updatedAt && sameBoard(cur.board, doc.board)) return false;
+  if (!rec.thumb && same) return false;
   if (!await db.importPhoto(rec, cur ? cur.updatedAt : undefined)) return false;
   await db.patchUpload(id, upPatch);
   return true;
+}
+
+/**
+ * 「読み直す」: SharePoint の今の内容で写真を置き換える。この端末の未送信の変更（他の端末と競合して止めたものなど）は捨てる。
+ * 電波なしは OfflineError
+ */
+export async function reloadPhoto(id) {
+  if (!navigator.onLine) throw new OfflineError();
+  const [photo, up] = await Promise.all([db.get('photos', id), db.getUpload(id)]);
+  if (!photo) throw new Error('写真が見つかりません');
+  const project = await store.getProject(photo.projectId);
+  const it = up.jsonId ? await graph.getItem(up.jsonId) : null;
+  const doc = it ? await readDoc(it, id) : null;
+  if (!project || !doc) throw new Error('SharePoint にこの写真の設定が見つかりません');
+  const { rec, upPatch } = fromDoc(project, it, doc, { originalItem: up.originalId ? { id: up.originalId } : null, broken: !!up.broken }, photo);
+  rec.thumb = await makeRemoteThumb(rec, project, upPatch, photo);
+  await db.replaceWithRemote(rec, { dropOriginal: !!photo.remote });
+  await db.patchUpload(id, upPatch);
+  memo.delete(id);
+  await refreshPending();
+  notify(photo.projectId, [id]);
+  return rec;
 }
 
 /** 黒板の設定が同じか（撮影日の設定のない前の版の写真は「入れる」として比べる） */
@@ -272,7 +313,10 @@ export async function getOriginal(photo) {
   const up = await db.getUpload(photo.id);
   if (!up.originalId || up.broken) throw new MissingOriginalError();
   const item = await graph.getItem(up.originalId);
-  if (!item) throw new MissingOriginalError();
+  if (!item) {
+    await db.patchUpload(photo.id, { broken: true });
+    throw new MissingOriginalError();
+  }
   const blob = await graph.downloadBlob(item);
   memo.set(photo.id, blob);
   while (memo.size > MEMO_MAX) memo.delete(memo.keys().next().value);

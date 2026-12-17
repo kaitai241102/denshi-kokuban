@@ -78,8 +78,8 @@ export async function compositeOfPhoto(photo, original, project, types) {
   }
 }
 
-export function makeThumb(source, sw, sh, board, types, project, createdAt) {
-  return renderComposite(source, sw, sh, board, { types, project, createdAt, maxSide: 480, quality: 0.8 });
+export function makeThumb(source, sw, sh, board, types, project, createdAt, maxSide = 480) {
+  return renderComposite(source, sw, sh, board, { types, project, createdAt, maxSide, quality: 0.8 });
 }
 
 /** 画像を長辺 maxSide 以内に縮める（黒板は描かない） */

@@ -5,6 +5,10 @@
 //   <工事フォルダ>/<工事名>_<撮影日時>.jpg      黒板を合成した写真。編集したら同じファイルの中身を上書きする
 //   <工事フォルダ>/_元写真/<写真id>.jpg          黒板なしの元写真（変わらないので 1 回だけ）
 //   <工事フォルダ>/_元写真/<写真id>.json         黒板の設定。編集したら上書きする（他の端末で編集するための材料）
+//
+// 同時編集: 一度送った写真（他の端末の写真も）を編集して送るときは、json を先に If-Match（編集を始めたときの版）で書く。
+// 他の端末が先に保存していれば 412 になるので、合成写真も含めて何も書かずに止め、送信待ちに conflict の印を付ける
+// （この端末の変更は消さない。写真の画面で「読み直す」と SharePoint の内容にする）。先に保存された内容が SharePoint に残る
 import * as db from './db.js';
 import * as store from './store.js';
 import * as graph from './graph.js';
@@ -12,7 +16,7 @@ import { isConfigured } from './config.js';
 import { setState } from './syncstate.js';
 import { ensureProjectFolder, reportError } from './sync.js';
 import { compositeOfPhoto } from './compose.js';
-import { findType } from './board.js';
+import { findType, typesForPhoto } from './board.js';
 import { fmtStamp } from './ui.js';
 import { AuthRequiredError, OfflineError, GraphError, describeError } from './errors.js';
 
@@ -24,10 +28,13 @@ export function remoteFileName(photo, project) {
   return `${graph.spSafeName(project ? project.name : '工事', 80)}_${fmtStamp(photo.createdAt)}.jpg`;
 }
 
-/** 写真を保存し、接続設定があれば送信待ちに入れて送信を始める */
-export async function savePhotoAndQueue(photo, original) {
+/**
+ * 写真を保存し、接続設定があれば送信待ちに入れて送信を始める。
+ * baseEtag: 編集を始めたときの SharePoint の json の版（同時編集の検出に使う）
+ */
+export async function savePhotoAndQueue(photo, original, { baseEtag } = {}) {
   const queue = isConfigured();
-  await db.savePhoto(photo, original, { queue });
+  await db.savePhoto(photo, original, { queue, baseEtag });
   if (queue) {
     await refreshPending();
     kick();
@@ -35,9 +42,14 @@ export async function savePhotoAndQueue(photo, original) {
   return photo;
 }
 
+/** 送信待ちの件数と、他の端末と競合して止めた写真の件数を画面に知らせる */
 export async function refreshPending() {
-  setState({ pending: await db.countOutbox() });
+  const list = await db.listOutbox();
+  setState({ pending: list.length, conflicts: list.filter((e) => e.conflict).length });
 }
+
+/** 412: 他の端末が先に保存していた */
+const isConflict = (e) => e instanceof GraphError && e.status === 412;
 
 // ---------- 1 枚分の送信 ----------
 const origDirCache = new Map();
@@ -49,10 +61,10 @@ async function originalsDir(folderId) {
 
 const isNotFound = (e) => e instanceof GraphError && e.status === 404;
 
-/** 既存のファイルを上書きする。ファイルが SharePoint で消されていたら null（新しく作り直す） */
-async function replaceOrNull(itemId, blob) {
+/** 既存のファイルを上書きする。ファイルが SharePoint で消されていたら null（新しく作り直す）。ifMatch の版と違えば 412 */
+async function replaceOrNull(itemId, blob, ifMatch) {
   try {
-    return await graph.replaceContent(itemId, blob);
+    return await graph.replaceContent(itemId, blob, { ifMatch });
   } catch (e) {
     if (isNotFound(e)) return null;
     throw e;
@@ -69,13 +81,47 @@ async function projectFolder(project, { recreate = false } = {}) {
   return ensureProjectFolder(project);
 }
 
-async function uploadPhoto(entry) {
-  const id = entry.photoId;
+/** 黒板の設定（_元写真/<写真id>.json の中身） */
+function photoDoc(photo, project, types, up) {
+  const type = findType(types, photo.board.typeId);
+  return {
+    format: PHOTO_FORMAT,
+    version: 1,
+    photoId: photo.id,
+    projectId: project.id,
+    projectName: project.name,
+    contractor: project.contractor || '',
+    createdAt: photo.createdAt,
+    updatedAt: photo.updatedAt,
+    width: photo.width,
+    height: photo.height,
+    source: photo.source,
+    // 撮影日の設定のない（前の版で撮った）写真も、日付入りであることがわかるよう showDate を明記する
+    board: { ...photo.board, showDate: photo.board.showDate !== false },
+    // 他の端末に同じ黒板タイプがなくても描けるよう、使った黒板タイプの定義も入れる
+    type: { id: type.id, name: type.name, aspect: type.aspect, rows: type.rows, memo: type.memo },
+    files: {
+      composite: { itemId: up.itemId, name: up.name },
+      original: { itemId: up.originalId, name: `${ORIGINALS_DIR}/${photo.id}.jpg` },
+    },
+  };
+}
+
+/**
+ * 1 枚分を送る。戻り値: true（送り終えた・送る必要がない）/ 'conflict'（他の端末が先に保存していたので止めた）
+ */
+async function uploadPhoto(queuedEntry) {
+  const id = queuedEntry.photoId;
+  // 送信の順番を待つ間に保存し直された・競合の印が付いたかもしれないので、読み直す
+  const entry = await db.get('outbox', id);
+  if (!entry) return true;
+  if (entry.conflict) return 'conflict';
   const photo = await db.get('photos', id);
   const original = photo ? await db.getOriginal(id) : null;
   if (!photo || !original) return true; // 端末から消された写真は送らない
-  const [project, types] = await Promise.all([store.getProject(photo.projectId), store.listTypes()]);
+  const [project, allTypes] = await Promise.all([store.getProject(photo.projectId), store.listTypes()]);
   if (!project) throw new Error('写真の工事が見つかりません');
+  const types = typesForPhoto(allTypes, photo);
   const rev = photo.updatedAt;
 
   let up = await db.getUpload(id);
@@ -91,12 +137,33 @@ async function uploadPhoto(entry) {
       return fn(folderId);
     }
   };
+  const jsonBlob = () => new Blob([JSON.stringify(photoDoc(photo, project, types, up), null, 2)], { type: 'application/json' });
+  const conflict = async () => {
+    await db.markConflict(id, entry.queuedAt);
+    return 'conflict';
+  };
 
+  // 0. 送ったことのある写真の編集: json を先に、編集を始めたときの版で書く（他の端末が先に保存していたら 412 で止まる）
+  if (up.jsonId && up.jsonRev !== rev) {
+    let item;
+    try {
+      item = await replaceOrNull(up.jsonId, jsonBlob(), entry.baseEtag || up.jsonEtag || undefined);
+    } catch (e) {
+      if (isConflict(e)) return conflict();
+      throw e;
+    }
+    // json が SharePoint で消されていたときは、3 で作り直す
+    if (item) up = await db.patchUpload(id, { jsonId: item.id, jsonRev: rev, jsonEtag: item.eTag });
+  }
   // 1. 黒板を合成した写真（編集したら同じファイルを上書き）
+  let compositeMoved = false;
   if (up.compositeRev !== rev) {
     const blob = await compositeOfPhoto(photo, original, project, types);
     let item = up.itemId ? await replaceOrNull(up.itemId, blob) : null;
-    if (!item) item = await inFolder((f) => graph.uploadNew(f, remoteFileName(photo, project), blob, 'rename'));
+    if (!item) {
+      item = await inFolder((f) => graph.uploadNew(f, remoteFileName(photo, project), blob, 'rename'));
+      compositeMoved = !!up.itemId; // 合成写真が SharePoint で消されていて、作り直した
+    }
     up = await db.patchUpload(id, { itemId: item.id, name: item.name, folderId, compositeRev: rev });
   }
   // 2. 黒板なしの元写真（変わらないので 1 回だけ。同じ名前なら置き換え）
@@ -104,37 +171,23 @@ async function uploadPhoto(entry) {
     const item = await inFolder(async (f) => graph.uploadNew(await originalsDir(f), `${id}.jpg`, original, 'replace'));
     up = await db.patchUpload(id, { originalId: item.id });
   }
-  // 3. 黒板の設定（編集したら上書き）
-  if (up.jsonRev !== rev) {
-    const type = findType(types, photo.board.typeId);
-    const doc = {
-      format: PHOTO_FORMAT,
-      version: 1,
-      photoId: id,
-      projectId: project.id,
-      projectName: project.name,
-      contractor: project.contractor || '',
-      createdAt: photo.createdAt,
-      updatedAt: photo.updatedAt,
-      width: photo.width,
-      height: photo.height,
-      source: photo.source,
-      // 撮影日の設定のない（前の版で撮った）写真も、日付入りであることがわかるよう showDate を明記する
-      board: { ...photo.board, showDate: photo.board.showDate !== false },
-      // 他の端末に同じ黒板タイプがなくても描けるよう、使った黒板タイプの定義も入れる
-      type: { id: type.id, name: type.name, aspect: type.aspect, rows: type.rows, memo: type.memo },
-      files: {
-        composite: { itemId: up.itemId, name: up.name },
-        original: { itemId: up.originalId, name: `${ORIGINALS_DIR}/${id}.jpg` },
-      },
-    };
-    const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
-    let item = up.jsonId ? await replaceOrNull(up.jsonId, blob) : null;
-    if (!item) item = await inFolder(async (f) => graph.uploadNew(await originalsDir(f), `${id}.json`, blob, 'replace'));
-    // eTag は、他の端末の写真の取り込み（photosync.js）で「自分が送った版か」を見分けるために覚える
-    await db.patchUpload(id, { jsonId: item.id, jsonRev: rev, jsonEtag: item.eTag });
+  // 3. 黒板の設定（初めて送るとき・0 で送れなかったとき・合成写真を作り直してファイルの id が変わったとき）
+  if (up.jsonRev !== rev || compositeMoved) {
+    let item;
+    try {
+      item = up.jsonId ? await replaceOrNull(up.jsonId, jsonBlob(), up.jsonEtag || undefined) : null;
+    } catch (e) {
+      if (isConflict(e)) return conflict();
+      throw e;
+    }
+    if (!item) item = await inFolder(async (f) => graph.uploadNew(await originalsDir(f), `${id}.json`, jsonBlob(), 'replace'));
+    // eTag は、他の端末の写真の取り込み（photosync.js）で「自分が送った版か」を見分けるのと、次の編集の版の確認に使う
+    up = await db.patchUpload(id, { jsonId: item.id, jsonRev: rev, jsonEtag: item.eTag });
   }
-  return db.finishOutbox(id, entry.queuedAt);
+  await db.finishOutbox(id, entry.queuedAt, up.jsonEtag);
+  // 他の端末の写真は、編集のために置いた元写真を送り終えたら消す（端末には見本だけを置く）
+  if (photo.remote) await db.dropOriginalIfIdle(id);
+  return true;
 }
 
 // ---------- 送信待ちの処理 ----------
@@ -156,9 +209,9 @@ export function processQueue() {
         let lastError = '';
         let sent = 0;
         for (const entry of await db.listOutbox()) {
+          if (entry.conflict) continue; // 他の端末と競合して止めた写真は、読み直すか編集し直すまで送らない
           try {
-            await uploadPhoto(entry);
-            sent++;
+            if (await uploadPhoto(entry) === true) sent++;
           } catch (e) {
             if (e instanceof AuthRequiredError || e instanceof OfflineError) throw e;
             console.error(e);
